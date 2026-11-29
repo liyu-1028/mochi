@@ -36,12 +36,15 @@ hiddenimports += collect_submodules("langchain_core", filter=lambda name: "seria
 
 datas = collect_data_files("keyring")  # backends.toml 等优先级配置
 datas += collect_data_files("certifi")  # cacert.pem
-# 经维护者确认获准随安装包分发的素材不进入公开源码；CI 从发布草稿获取。
-local_motions = Path(SPECPATH).parents[1] / "assets/local-motions/mochi-vrm-defaults"
+server_dir = Path(SPECPATH).parent
+public_motions = server_dir / "src/mochi_server/motion/defaults/mochi-vrm"
+datas += [(str(public_motions), "mochi_server/motion/defaults/mochi-vrm")]
+# 原有六个动作由 CI 从发布草稿获取，与源码中的动作一起打包。
+local_motions = server_dir.parent / "assets/local-motions/mochi-vrm-defaults"
 if os.environ.get("MOCHI_RELEASE_BUILD") == "1" and not (local_motions / "index.json").is_file():
     raise RuntimeError("发布构建缺少已授权的 Mochi 内置动作素材")
 if local_motions.is_dir():
-    datas += [(str(local_motions), "mochi_server/motion/defaults/mochi-vrm")]
+    datas += [(str(local_motions), "mochi_server/motion/defaults/mochi-vrm-release")]
 
 a = Analysis(
     ["entry.py"],

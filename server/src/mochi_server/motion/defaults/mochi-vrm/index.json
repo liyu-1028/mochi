@@ -1,0 +1,36 @@
+{
+  "motions": [
+    {
+      "id": "think",
+      "label": "思考（Thinking）",
+      "kind": "oneshot",
+      "durationMs": 3933,
+      "priority": 50,
+      "cooldownMs": 5000,
+      "agentSelectable": false,
+      "tags": [],
+      "category": "builtin",
+      "source": "builtin",
+      "skinId": "mochi-vrm",
+      "credit": "来源：tk256ailab/vrm-viewer",
+      "file": "think.vrma",
+      "createdAt": "2026-11-29T05:10:07+00:00"
+    },
+    {
+      "id": "shy_shake",
+      "label": "害羞（Bashful）",
+      "kind": "oneshot",
+      "durationMs": 11000,
+      "priority": 50,
+      "cooldownMs": 5000,
+      "agentSelectable": false,
+      "tags": [],
+      "category": "builtin",
+      "source": "builtin",
+      "skinId": "mochi-vrm",
+      "credit": "来源：Shapeweld",
+      "file": "shy_shake.vrma",
+      "createdAt": "2026-11-29T05:10:13+00:00"
+    }
+  ]
+}

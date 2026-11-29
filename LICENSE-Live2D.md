@@ -27,6 +27,8 @@ Live2D Cubism SDK 及其 Core 库为 Live2D Inc. 的**专有软件**，受
 | `assets/motion-packs/hiyori-greeting/` | Mochi 招手/鞠躬动作扩展包 | Mochi contributors | CC0 1.0 | 原创动作数据（不含模型）；目标皮肤 live2d-hiyori |
 | `assets/skins/mochi-vrm/` | VRM1_Constraint_Twist_Sample | pixiv Inc.（three-vrm 示例） | [VRM Public License 1.0](https://vrm.dev/licenses/1.0/) 与模型内许可设置 | VRM 1.0；Bone 型 LookAt；`scripts/download-vrm-assets.mjs` 固定 commit 下载 |
 | `assets/VRMA_MotionPack/` | 用户下载的 VRoid 官方七动作包 | pixiv Inc. / VRoid Project | 原始说明：允许本地使用与修改；禁止未经许可分发可提取的动作；商用须署名 | 本版本由维护者确认获准随安装包分发五个选定动作；保留作者署名；原始文件不单独公开 |
+| `server/src/mochi_server/motion/defaults/mochi-vrm/motions/think.vrma` | 思考（Thinking） | 来源为 [tk256ailab/vrm-viewer](https://github.com/tk256ailab/vrm-viewer/blob/main/VRMA/Thinking.vrma) | 维护者确认 Mochi 获准公开上传原始文件并随安装包分发 | 保留原始动作文件及来源署名 |
+| `server/src/mochi_server/motion/defaults/mochi-vrm/motions/shy_shake.vrma` | 害羞（Bashful） | 来源为 [Shapeweld](https://shapeweld.com/tools/vrm-animations#the-clips) | [Shapeweld 素材条款](https://shapeweld.com/terms)，维护者确认 Mochi 获准公开上传原始文件并随安装包分发 | 保留原始动作文件及来源署名 |
 <!-- 2026-09-28：内置静态皮肤（pikachu/eevee/snorlax，pokesprite）已随静态皮肤类型下线移除。
 历史版本（≤ 2026-09-28 之前）曾包含上述三只精灵图皮肤，许可：© Nintendo / Creatures Inc. / GAME FREAK inc.
 （精灵图来源：<https://github.com/msikma/pokesprite>）。 -->

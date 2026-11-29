@@ -7,12 +7,15 @@
 from __future__ import annotations
 
 import io
+import shutil
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from mochi_server.config import AppConfig
 from mochi_server.main import create_app
+from mochi_server.motion import library as motion_library
 
 
 @pytest.fixture
@@ -261,6 +264,28 @@ def test_role_defaults_available_on_fresh_install(role_pack):
         assert _import(client, "wave").status_code == 409
         assert client.delete("/motions/wave").status_code == 403
         assert (role_pack / "motions/wave.vrma").read_bytes() == b"original-role-wave"
+
+
+def test_fresh_install_merges_public_and_release_motions(role_pack, tmp_path, monkeypatch):
+    public_pack = Path(motion_library.__file__).parent / "defaults" / "mochi-vrm"
+    module_path = tmp_path / "src/mochi_server/motion/library.py"
+    bundled_defaults = module_path.parent / "defaults"
+    shutil.copytree(public_pack, bundled_defaults / "mochi-vrm")
+    shutil.copytree(role_pack, bundled_defaults / "mochi-vrm-release")
+    monkeypatch.setattr(motion_library, "__file__", str(module_path))
+    monkeypatch.delenv("MOCHI_BUILTIN_MOTIONS_DIR")
+
+    with TestClient(create_app(config=AppConfig())) as client:
+        entries = client.get("/motions?skinId=mochi-vrm").json()
+        assert {e["id"] for e in entries} == {"wave", "think", "shy_shake"}
+        for entry in entries:
+            assert entry["category"] == entry["source"] == "builtin"
+            pack = role_pack if entry["id"] == "wave" else public_pack
+            assert (
+                client.get(f"/motion-library/{entry['file']}").content
+                == (pack / "motions" / entry["file"]).read_bytes()
+            )
+        assert client.get("/motions?skinId=seed-san").json() == []
 
 
 def test_role_metadata_overrides_persist_without_modifying_resources(role_pack):

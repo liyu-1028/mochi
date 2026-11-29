@@ -85,15 +85,19 @@ class MotionLibrary:
     def __init__(self, defaults_dir: Path | None = None) -> None:
         self._dir = get_motion_library_dir()
         self._lock = threading.Lock()
-        packaged = Path(__file__).parent / "defaults" / "mochi-vrm"
-        local = Path(__file__).resolve().parents[4] / "assets/local-motions/mochi-vrm-defaults"
-        self._defaults_dir = defaults_dir or Path(
-            os.environ.get(
-                "MOCHI_BUILTIN_MOTIONS_DIR", str(packaged if packaged.exists() else local)
-            )
-        )
+        override = os.environ.get("MOCHI_BUILTIN_MOTIONS_DIR")
+        if defaults_dir is None and override is not None:
+            defaults_dir = Path(override)
         self._ensure_layout()
-        self._preserve_role_defaults()
+        if defaults_dir is not None:
+            self._preserve_role_defaults(defaults_dir)
+        else:
+            module_path = Path(__file__).resolve()
+            public = module_path.parent / "defaults" / "mochi-vrm"
+            packaged_release = public.with_name("mochi-vrm-release")
+            local_release = module_path.parents[4] / "assets/local-motions/mochi-vrm-defaults"
+            release = packaged_release if packaged_release.is_dir() else local_release
+            self._preserve_role_defaults(release, public)
 
     # ------------------------------------------------------------------
     # 查询
@@ -197,21 +201,22 @@ class MotionLibrary:
         if not (self._dir / "index.json").exists():
             self._write_index({})
 
-    def _preserve_role_defaults(self) -> None:
+    def _preserve_role_defaults(self, *sources: Path) -> None:
         """保留本机角色动作；升级后安装目录不再提供素材时仍可播放。"""
         persistent = self._dir / "role-defaults" / "mochi-vrm"
-        if self._defaults_dir == persistent:
+        self._defaults_dir = sources[-1]
+        if sources == (persistent,):
             return
-        entries = self._read_index(self._defaults_dir / "index.json")
         retained = self._read_index(persistent / "index.json")
-        for motion_id, entry in entries.items():
-            source = self._defaults_dir / "motions" / entry.file
-            if not source.is_file():
-                continue
-            target = persistent / "motions" / entry.file
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-            retained[motion_id] = entry
+        for directory in sources:
+            for motion_id, entry in self._read_index(directory / "index.json").items():
+                source = directory / "motions" / entry.file
+                if not source.is_file():
+                    continue
+                target = persistent / "motions" / entry.file
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                retained[motion_id] = entry
         if retained:
             persistent.mkdir(parents=True, exist_ok=True)
             target = persistent / "index.json"

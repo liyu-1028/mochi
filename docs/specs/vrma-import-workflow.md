@@ -1,6 +1,6 @@
 # VRMA 动作导入（2026-10-09）
 
-公开发行版预装 Mochi 角色和六个已有 VRMA 动作：跳舞、展示全身、比 V、转圈、模特摆姿势、蹲起运动，不使用程序化肢体表演兜底。其他没有动作包的角色保持静态自然站姿；口型、眨眼、视线和表情仍由角色渲染驱动提供。
+v0.16.0 发行版预装 Mochi 角色和六个 VRMA 动作，分别是跳舞、展示全身、比 V、转圈、模特摆姿势和蹲起运动。主干新增思考和害羞，下一版发行包共有八个动作，均可在「动作管理 → 角色内置」预览。其他没有动作包的角色保持静态自然站姿；口型、眨眼、视线和表情仍由角色渲染驱动提供。
 
 ## 使用流程
 
@@ -15,8 +15,8 @@
 
 ## 实现约定
 
-- 角色动作包来自用户本机提供的原始 VRMA：`assets/local-motions/mochi-vrm-defaults/`（忽略 Git）。PyInstaller 构建将其打包至 `mochi_server/motion/defaults/mochi-vrm/`。
-- 维护者已确认本版本六个动作获准随安装包分发；原始文件不进入公开源码或作为独立下载提供，授权不等于其他用户可继续再分发素材。
+- 思考和害羞随源码提供，位于 `server/src/mochi_server/motion/defaults/mochi-vrm/`。原有六个动作由维护者放在 Git 忽略的 `assets/local-motions/mochi-vrm-defaults/`，PyInstaller 将两组动作一同打包。
+- 维护者已确认原有六个动作获准随安装包分发。素材原文件的公开上传范围和署名见[角色资产声明](../../LICENSE-Live2D.md)。
 - 发布前上传 `mochi-build-motions.tar.gz` 至同 tag 的 GitHub 发布草稿，CI 下载此构建输入。公开发布前先删除原始素材附件，只发布安装包。设置 `MOCHI_RELEASE_BUILD=1` 时缺少输入将中止构建。
 - 本机角色默认动作复制到 `<userData>/motion-library/role-defaults/mochi-vrm/`，下次升级仍可加载；保留已有名称及播放设置。
 - 打包默认条目与用户索引按 id 合并，避免旧导入记录重复；名称和调度设置可在本地覆盖，不修改包内素材。默认文件由角色包分发，新安装无需再次导入。
