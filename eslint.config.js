@@ -11,7 +11,7 @@ export default tseslint.config(
       "**/target/**",
       "**/src-tauri/**",
       "server/**",
-      // 下载的第三方产物（Live2D Cubism Core 等专有代码，见 .gitignore）
+      // 旧检出的本地生成资源
       "apps/desktop/public/**",
       ".claude/**",
     ],

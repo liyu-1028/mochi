@@ -2,7 +2,7 @@
  * 视线跟随（功能清单 2.4 一半）：光标位置 → 眼球参数归一化目标。
  *
  * 纯函数内核：以舞台中心为原点归一化到 [-1, 1]，乘灵敏度避免眼球贴边。
- * 组件层每帧 lerp 逼近目标后写 ParamEyeBallX/Y（含状态机 gazeOffsetY）。
+ * 舞台每帧平滑逼近目标后更新 VRM 视线。
  */
 
 /** 灵敏度：光标到舞台边缘时眼球约到 60% 行程，观感更自然 */
@@ -31,7 +31,7 @@ export function normalizeGaze(
 ): GazeTarget {
   if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
   const nx = (cursorX - (rect.left + rect.width / 2)) / (rect.width / 2);
-  // 屏幕 Y 向下为正，Live2D ParamEyeBallY 向上为正 → 取反
+  // 屏幕 Y 向下为正，场景 Y 轴向上为正 → 取反
   const ny = -(cursorY - (rect.top + rect.height / 2)) / (rect.height / 2);
   // `|| 0` 消除 -0（严格相等断言与参数写入都更干净）
   return { x: clamp(nx, 1) * sensitivity || 0, y: clamp(ny, 1) * sensitivity || 0 };

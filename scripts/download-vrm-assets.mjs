@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 内置 VRM 角色模型（不下载动作）：按固定来源下载并校验；许可登记见 LICENSE-Live2D.md §2。
+// 内置 VRM 角色模型（不下载动作）：按固定来源下载并校验；许可登记见 LICENSE-ASSETS.md §1。
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";

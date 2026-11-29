@@ -149,8 +149,10 @@ class AgentFactory:
         if self._skin_registry is None:
             return None
         skin = self._skin_registry.get(self._config.character.active_skin)
-        if skin is None or skin.resource_type != "vrm":
-            return skin
+        if skin is None:
+            skin = self._skin_registry.get("mochi-vrm")
+        if skin is None:
+            return None
         entries = self._motion_library.list_all(skin.id) if self._motion_library is not None else []
         actions = [
             SkinAction(

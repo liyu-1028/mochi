@@ -1,15 +1,4 @@
-/**
- * VrmStage —— VRM 角色渲染层（ADR-0011 P0，D8 双栈的 VRM 路径）。
- *
- * 与 CharacterStage（Live2D 路径）共享全部渲染无关行为模块
- * （actionDirector/reflexRules/cueScheduler/gaze/mouth/ttsPlayer/locomotion/
- * powerGuard——character/ 顶层）；渲染执行换 VrmDriver（四层合成）。
- * 命中走 Raycaster 几何（无 alpha 掩码）；locomotion 位移沿用 CSS
- * transform（场景内 root 位移为 P3）。
- *
- * 调度推进（director/cue 排水/幂等消费）在本组件独立 rAF 循环——
- * VRM 驱动的渲染循环在 driver 内部，两者解耦（渲染档位不影响调度节拍）。
- */
+/** VRM 角色舞台。动作调度与渲染循环独立运行，省电模式只降低渲染帧率。 */
 import {
   useCallback,
   useEffect,
@@ -66,11 +55,17 @@ import {
   type FpsLevel,
 } from "../character/powerGuard";
 import { useConversation } from "../store/conversation";
-import { devHook } from "./CharacterStage";
 import { useTTSState } from "../hooks/useTTS";
 import { scheduleReplyCue, useReplyCueScheduler } from "../hooks/useReplyCueScheduler";
 import { useSettings } from "../store/settings";
 import { CharacterBadge } from "./CharacterBadge";
+
+/** 本地冒烟检查读取最近播放的动作和回复事件。 */
+const devHook: {
+  lastPlayMotion: { group: string; at: number } | null;
+  lastReplyCue: { actionId: string; channel: string; at: number } | null;
+  hitTest: (x: number, y: number) => boolean;
+} = { lastPlayMotion: null, lastReplyCue: null, hitTest: () => false };
 
 interface VrmStageProps {
   skin: { id: string; resourceBaseUrl: string; modelFile?: string } | null;
@@ -126,7 +121,7 @@ export function VrmStage({
   const powerSave = useSettings((s) => s.powerSave);
 
   // ------------------------------------------------------------------
-  // Action Director（与 CharacterStage 同构：本地反射 + one-shot 调度）
+  // Action Director（本地反射与单次动作调度）
   // ------------------------------------------------------------------
   const toolCalls = useConversation((s) => s.toolCalls);
   const directorRef = useRef<DirectorState>(createDirectorState());
@@ -251,6 +246,7 @@ export function VrmStage({
 
   useEffect(() => {
     if (import.meta.env.DEV) {
+      devHook.hitTest = (x, y) => (stageRef.current?.driver.hitTestAt(x, y).length ?? 0) > 0;
       (window as unknown as { __mochiDirector?: typeof devHook }).__mochiDirector = devHook;
     }
   }, []);
@@ -278,7 +274,7 @@ export function VrmStage({
     consumePendingCues(pendingCues.length);
   }, [pendingCues, consumePendingCues]);
 
-  // 自动回位（与 Live2D 路径同语义）
+  // 自动回位
   useEffect(() => {
     if (locomotion === null) return;
     const timer = window.setInterval(() => {
@@ -439,7 +435,7 @@ export function VrmStage({
     }
   }, [lastTextDeltaAt, lastTextDelta]);
 
-  // 光标上报（与 Live2D 路径一致）
+  // 光标上报
   useEffect(() => {
     if (!ready) return;
     const onMove = (e: MouseEvent) => reportCursor(e.clientX, e.clientY);
@@ -587,7 +583,7 @@ export function VrmStage({
     return () => cancelAnimationFrame(raf);
   }, [ready, ttsPlaying, powerSave]);
 
-  // 闲置轮换池（与 Live2D 路径同构）
+  // 闲置轮换池
   const idleSinceRef = useRef(Date.now());
   useEffect(() => {
     if (!ready) return;
@@ -610,7 +606,7 @@ export function VrmStage({
   }, [ready, effectiveState, submitReflexes]);
 
   // ------------------------------------------------------------------
-  // 交互（语义与 Live2D 路径一致：命中才交互；tap/长按/拖拽反射）
+  // 交互（命中才响应点击、长按和拖拽）
   // ------------------------------------------------------------------
   const hitTestNow = (x: number, y: number) => {
     const stage = stageRef.current;

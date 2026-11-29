@@ -29,8 +29,8 @@ This MIT license covers the SOURCE CODE of Mochi only.
 Character assets under /assets (including but not limited to Live2D models,
 textures, motions and illustrations) are NOT covered by this MIT license.
 They are released under their own respective licenses. See
-LICENSE-Live2D.md and the license file bundled with each asset.
+LICENSE-ASSETS.md and the license file bundled with each asset.
 
 本 MIT 协议仅覆盖 Mochi 的源代码。/assets 目录下的角色资产（包括但不限于
 Live2D 模型、贴图、动作与插画）不受本协议约束，遵循其各自的授权条款，
-详见 LICENSE-Live2D.md 及各资产目录内的许可文件。
+详见 LICENSE-ASSETS.md 及各资产目录内的许可文件。

@@ -12,7 +12,7 @@
 团子 Mochi 是一个会成长的桌面智能伙伴：把冰冷的命令行和对话框，
 升级为有温度、有形象、可陪伴的桌面存在。
 前端以 VRM + Three.js 渲染 3D 角色，动作采用 VRMA，后端由 LangGraph 驱动。
-产品后续只围绕 VRM 角色继续发展，不再使用 Live2D 作为角色渲染方向。
+装扮管理支持导入 VRM 0.x / 1.0 角色。
 
 [快速开始](#-快速开始) · [功能演示](#%EF%B8%8F-功能演示) · [安装使用](#️-安装与使用发行版) · [参与贡献](#-参与贡献)
 
@@ -20,8 +20,8 @@
 
 </div>
 
-> 🚧 当前阶段：Beta，应用版本为 [v0.16.0](https://github.com/liyu-1028/mochi/releases/tag/v0.16.0)。
-> 以下功能状态按 2026-10-25 核对；本版加入百炼云语音与按住说话，不开语音也能看到回复动作和表情。
+> 🚧 当前阶段：Beta，应用版本为 [v0.16.1](https://github.com/liyu-1028/mochi/releases/tag/v0.16.1)。
+> v0.16.1 增加两个内置动作，并移除旧 Live2D 支持链。若旧版选用了已下线的角色，升级后自动切换到默认 Mochi。
 > 完整状态与 V1.0 路线图见 [产品功能全貌](docs/feature-list.md)。
 
 ## ✨ 功能特性
@@ -58,7 +58,6 @@
 ### 🗓️ 待完善与规划
 
 - 🚧 **VRM 表现力** —— 继续补齐困惑、害羞等可见反馈，扩充实际可播放的动作资源与用途
-- ⬜ **Live2D 历史代码清理** —— 角色产品路线已确定为 VRM；旧兼容实现、依赖与 Cubism 下载脚本仍待移除
 - ⬜ **后续能力** —— 联网搜索、日程提醒、全局快捷键和插件系统等仍在路线图中；具体优先级与验收标准见[产品功能全貌](docs/feature-list.md)
 
 ## 🖼️ 功能演示
@@ -88,7 +87,7 @@
 </table>
 </div>
 
-v0.16.0 发行包预装跳舞、展示全身、比 V、转圈、模特摆姿势和蹲起运动。当前主干新增思考和害羞，下一版发行包将提供八个内置动作。
+v0.16.1 发行包预装八个内置动作：跳舞、展示全身、比 V、转圈、模特摆姿势、蹲起运动、思考和害羞。
 右键 Mochi，打开「动作管理 → 角色内置」即可预览。待机播放、AI 使用和触发用途由各动作的设置控制。
 
 ## 🎭 换一个你喜欢的角色
@@ -131,7 +130,7 @@ AI 可选用途清单根据已配置的动作资源、语义白名单与“允�
 ## 🚀 快速开始
 
 ```bash
-pnpm install                 # JS 依赖 + husky 钩子（postinstall 自动下载默认 VRM 模型与 Live2D Core）
+pnpm install                 # JS 依赖 + husky 钩子（postinstall 自动下载默认 VRM 模型）
 cd server && uv sync && cd .. # Python 依赖
 
 ./scripts/start.sh            # 一键启动桌面端：Tauri 窗口 + vite + sidecar
@@ -142,8 +141,6 @@ cd server && uv sync && cd .. # Python 依赖
 > 默认 VRM 模型由 `scripts/download-vrm-assets.mjs` 按固定来源下载并校验 SHA256。
 > 从公开源码启动时，默认 Mochi 可预览内置的思考和害羞动作。原有六个动作由发行包提供；
 > 你也可以在动作管理中自行导入 `.vrma`。没有待机动作时，角色保持自然站姿。
-> 当前安装流程仍会为历史 Live2D 兼容路径下载 Cubism Core，该路径待后续清理；相关许可见
-> [角色资产声明](LICENSE-Live2D.md)。
 
 或按需单独启动：
 
@@ -272,8 +269,7 @@ pnpm --filter @mochi/desktop build      # tsc + tauri build，自动打包 sidec
 ## 🔗 许可证
 
 - **源代码**：[MIT](LICENSE)
-- **角色资产**（`assets/`）：独立许可，见 [LICENSE-Live2D.md](LICENSE-Live2D.md) ——
-  默认 VRM 模型、用户下载的角色/动作与 Live2D 兼容资源分别遵循各自许可，不在项目 MIT 覆盖范围内。
+- **角色资产**：默认 VRM 模型和动作适用各自的独立许可，见[角色资产声明](LICENSE-ASSETS.md)。
 
 ---
 

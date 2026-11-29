@@ -2,15 +2,14 @@
  * reflexRules 测试（M-B）：反射事件 → cue 的确定性映射。
  */
 import { describe, expect, it } from "vitest";
-import { pickIdleAction, TAP_REPEAT_COUNT, TAP_WINDOW_MS } from "./reflexRules";
+import { TAP_REPEAT_COUNT, TAP_WINDOW_MS } from "./reflexRules";
 import {
   buildCue,
   isRepeatTap,
-  LIVE2D_ACTION_MS,
+  DEFAULT_ACTION_MS,
   toolReflexCues,
   type ToolReflexStatus,
 } from "./reflexRules";
-import { DEFAULT_LIVE2D_ACTIONS } from "./live2d/actionRegistry";
 
 const NOW = 1_000_000;
 
@@ -39,38 +38,19 @@ describe("buildCue", () => {
       channel: "body",
       source: "reflex",
       now: NOW,
-      actions: [{ id: "wave", live2d: { motionGroups: ["Tap"] }, priority: 77, cooldownMs: 999 }],
+      actions: [{ id: "wave", priority: 77, cooldownMs: 999 }],
     });
     expect(cue.priority).toBe(77);
     expect(cue.cooldownMs).toBe(999);
     expect(cue.interruptPolicy).toBe("replace");
   });
 
-  it("skin 条目 durationMs 作占位窗口（v3，G3）：包络动作不再空占 2500ms", () => {
+  it("采用动作条目定义的播放窗口", () => {
     const cue = buildCue("bounce", {
       channel: "body",
       source: "reflex",
       now: NOW,
-      actions: [
-        {
-          id: "bounce",
-          live2d: {
-            paramEnvelope: {
-              durationMs: 900,
-              keyframes: [
-                {
-                  param: "P",
-                  points: [
-                    [0, 0],
-                    [900, 0],
-                  ],
-                },
-              ],
-            },
-          },
-          durationMs: 900,
-        },
-      ],
+      actions: [{ id: "bounce", durationMs: 900 }],
     });
     expect(cue.durationMs).toBe(900);
     // 无 durationMs 声明时回退通用窗口
@@ -78,9 +58,9 @@ describe("buildCue", () => {
       channel: "body",
       source: "reflex",
       now: NOW,
-      actions: [{ id: "bounce", live2d: { motionGroups: ["Tap"] } }],
+      actions: [{ id: "bounce" }],
     });
-    expect(cueDefault.durationMs).toBe(LIVE2D_ACTION_MS);
+    expect(cueDefault.durationMs).toBe(DEFAULT_ACTION_MS);
   });
 
   it("face 表情 id 也有缺省优先级（信息性，不抢系统级）", () => {
@@ -148,55 +128,5 @@ describe("toolReflexCues（工具生命周期反射表，对齐 rollout plan B3�
     const cues = toolReflexCues("success", opts);
     expect(cues).toHaveLength(2);
     expect(new Set(cues.map((c) => c.channel))).toEqual(new Set(["body", "face"]));
-  });
-});
-
-describe("默认值一致性（消除漂移）", () => {
-  it("reflexRules DEFAULTS 基线与 DEFAULT_LIVE2D_ACTIONS 声明一致", () => {
-    for (const action of DEFAULT_LIVE2D_ACTIONS) {
-      const cue = buildCue(action.id, {
-        channel: "body",
-        source: "reflex",
-        now: NOW,
-      });
-      expect(cue.priority, action.id).toBe(action.priority);
-      expect(cue.cooldownMs, action.id).toBe(action.cooldownMs ?? 0);
-    }
-  });
-});
-
-// ---- 闲置轮换池（批次 3 I2）----
-
-describe("pickIdleAction（闲置轮换池渐进权重）", () => {
-  const pick = (idleMs: number, rand: number) => pickIdleAction(idleMs, rand);
-
-  it("刚进入 idle（<评估间隔）一律安静", () => {
-    expect(pick(0, 0)).toBeNull();
-    expect(pick(24_999, 0)).toBeNull();
-  });
-
-  it("短闲置（<2min）：只会在 look_around/idle_hum 中小概率触发", () => {
-    expect(pick(60_000, 0)).toBe("look_around"); // rand=0 → 第一项
-    expect(pick(60_000, 0.25)).toBe("idle_hum");
-    expect(pick(60_000, 0.5)).toBeNull(); // 0.25+0.1=0.35 之外静默
-    expect(pick(60_000, 0.9)).toBeNull();
-    // 短档绝不出现 doze/stretch（久置专属）
-    for (let r = 0; r < 1; r += 0.01) {
-      const id = pick(60_000, r);
-      expect(id === null || id === "look_around" || id === "idle_hum").toBe(true);
-    }
-  });
-
-  it("久置（>5min）：doze 权重最高（rand=0 直接打盹），档内权重合计 1.0 恒触发", () => {
-    expect(pick(360_000, 0)).toBe("doze");
-    expect(pick(360_000, 0.5)).toBe("stretch");
-    expect(pick(360_000, 0.75)).toBe("look_around");
-    expect(pick(360_000, 0.85)).toBe("idle_hum");
-  });
-
-  it("mid 档（2–5min）无 doze", () => {
-    for (let r = 0; r < 1; r += 0.01) {
-      expect(pick(200_000, r)).not.toBe("doze");
-    }
   });
 });

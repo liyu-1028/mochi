@@ -56,8 +56,11 @@ export function MotionsPanel({ onClose }: MotionsPanelProps) {
     void Promise.all([skinsApi.listSkins(), configApi.getCharacter(), motionsApi.listMotions()])
       .then(([skins, character, list]) => {
         if (cancelled) return;
-        setSkin(skins.find((entry) => entry.id === character.activeSkin) ?? null);
-        setMotions(list.filter((entry) => !entry.skinId || entry.skinId === character.activeSkin));
+        const active =
+          skins.find((entry) => entry.id === character.activeSkin) ??
+          skins.find((entry) => entry.source === "builtin");
+        setSkin(active ?? null);
+        setMotions(list.filter((entry) => !entry.skinId || entry.skinId === active?.id));
       })
       .catch((err) => {
         if (!cancelled) setError(`动作管理加载失败：${err.message}`);

@@ -69,8 +69,8 @@ describe("computeCharacterLayout", () => {
   });
 
   it("活动区扩容（I3）：宽角色窗口放宽供容器联动平移，窄角色保持原语义", () => {
-    const live2d = computeCharacterLayout(800, 1200); // charW≈187 < 320：不扩容
-    expect(live2d.winW).toBe(MIN_WINDOW_WIDTH);
+    const standard = computeCharacterLayout(800, 1200); // charW≈187 < 320：不扩容
+    expect(standard.winW).toBe(MIN_WINDOW_WIDTH);
     const tall = computeCharacterLayout(1000, 2000); // charW=140：不扩容
     expect(tall.winW).toBe(MIN_WINDOW_WIDTH);
     const wide = computeCharacterLayout(3000, 2000); // charW=360（clamp）≥ 320：扩容
@@ -81,7 +81,7 @@ describe("computeCharacterLayout", () => {
     const capped = computeCharacterLayout(64, 64, MAX_STATIC_UPSCALE);
     expect(capped.scale).toBe(MAX_STATIC_UPSCALE);
     expect(capped.charH).toBe(128);
-    // 无上限（live2d 路径）保持目标高归一
+    // 使用默认上限保持目标高归一
     const uncapped = computeCharacterLayout(64, 64);
     expect(uncapped.scale).toBeCloseTo(TARGET_CHARACTER_HEIGHT / 64, 10);
   });

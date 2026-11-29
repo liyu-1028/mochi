@@ -14,8 +14,7 @@
  * - 工具失败 → face `worried`（担忧表情，非语义词表项，见 FACE_REFLEX_PRESETS）；
  * - 工具被拒 → body `shake_head`。
  *
- * 优先级/冷却默认值镜像 actionRegistry 的 DEFAULT_LIVE2D_ACTIONS 基线；
- * 皮肤声明优先。静态包络时长解析已随静态皮肤类型下线移除。
+ * 未配置动作参数时使用反射规则的默认值。
  */
 
 import type { SkinAction } from "../api/skinsClient";
@@ -28,13 +27,12 @@ export const TAP_WINDOW_MS = 2000;
 export const TAP_REPEAT_COUNT = 3;
 /** 按住判定：pointerdown 后未抬起达此时长 → 「被拿起」 */
 export const HOLD_THRESHOLD_MS = 500;
-/** Live2D one-shot 动作窗口（motion 实际时长未知，超时后由状态 loop 自然接管） */
-export const LIVE2D_ACTION_MS = 2500;
+/** 单次动作的默认调度窗口（毫秒） */
+export const DEFAULT_ACTION_MS = 2500;
 /** face 通道表情覆盖时长（ms） */
 export const FACE_OVERRIDE_MS = 2000;
 
-/** 优先级/冷却/时长缺省（镜像 DEFAULT_LIVE2D_ACTIONS 基线；皮肤声明优先）。
- *  durationMs 缺省 = LIVE2D_ACTION_MS；参数包络类动作给实际包络时长（M-F） */
+/** 反射事件的默认优先级、冷却和调度时长。 */
 const DEFAULTS: Record<string, { priority: number; cooldownMs: number; durationMs?: number }> = {
   idle_neutral: { priority: 10, cooldownMs: 0 },
   look_around: { priority: 20, cooldownMs: 15_000 },
@@ -46,11 +44,9 @@ const DEFAULTS: Record<string, { priority: number; cooldownMs: number; durationM
   surprised: { priority: 70, cooldownMs: 8000 },
   stretch: { priority: 30, cooldownMs: 20_000 },
   doze: { priority: 20, cooldownMs: 30_000, durationMs: DOZE_DURATION_MS },
-  // G5（2b 资产解锁）：与 DEFAULT_LIVE2D_ACTIONS 基线同参
   jump: { priority: 55, cooldownMs: 6000 },
   spin: { priority: 55, cooldownMs: 8000 },
   bow: { priority: 45, cooldownMs: 5000 },
-  // 批次 3（I1，L1 包络）：与 DEFAULT_LIVE2D_ACTIONS 基线同参
   dance: { priority: 60, cooldownMs: 15_000, durationMs: 2400 },
   finger_heart: { priority: 55, cooldownMs: 8000, durationMs: 1600 },
   blow_kiss: { priority: 55, cooldownMs: 8000, durationMs: 1600 },
@@ -61,7 +57,6 @@ const DEFAULTS: Record<string, { priority: number; cooldownMs: number; durationM
   think: { priority: 40, cooldownMs: 5000 },
   listen: { priority: 50, cooldownMs: 3000 },
   wink: { priority: 50, cooldownMs: 2500, durationMs: WINK_DURATION_MS },
-  // G1（L1 包络扩容）：与 BODY_ACTION_ENVELOPES 时长对齐
   pout: { priority: 50, cooldownMs: 2500, durationMs: 900 },
   laugh: { priority: 60, cooldownMs: 4000, durationMs: 1200 },
   shy_shake: { priority: 50, cooldownMs: 4000, durationMs: 1100 },
@@ -101,7 +96,7 @@ export function buildCue(
   const fallback = DEFAULTS[actionId] ?? { priority: 50, cooldownMs: 0 };
   // v3（G3）：skin 条目 durationMs（包络/自定义动作的实际时长）> 内置兖底 > 通用窗口
   const durationMs =
-    opts.durationMs ?? skinEntry?.durationMs ?? fallback.durationMs ?? LIVE2D_ACTION_MS;
+    opts.durationMs ?? skinEntry?.durationMs ?? fallback.durationMs ?? DEFAULT_ACTION_MS;
   cueSeq += 1;
   return {
     cueId: `reflex-${opts.now}-${cueSeq}`,
@@ -150,38 +145,3 @@ export function toolReflexCues(
 
 /** idle 轮换评估间隔（ms）：低频轻触发，不喧宾夺主 */
 export const IDLE_ROTATION_INTERVAL_MS = 25_000;
-
-/**
- * 闲置小动作选择（纯函数，可测）：权重随闲置时长渐进——
- * 刚闲置以安静为主；久置（>5min）偏向打盹。返回动作 id 或 null（本轮跳过）。
- * 可选池均为包络可演项；idle_hum 为内部动作（不在语义词表）。
- */
-export function pickIdleAction(idleMs: number, rand: number): string | null {
-  if (idleMs < IDLE_ROTATION_INTERVAL_MS) return null; // 刚进入 idle，先安静一轮
-  let table: readonly (readonly [string, number])[];
-  if (idleMs < 120_000) {
-    table = [
-      ["look_around", 0.2],
-      ["idle_hum", 0.1],
-    ];
-  } else if (idleMs < 300_000) {
-    table = [
-      ["look_around", 0.2],
-      ["idle_hum", 0.15],
-      ["stretch", 0.15],
-    ];
-  } else {
-    table = [
-      ["doze", 0.4],
-      ["stretch", 0.2],
-      ["look_around", 0.2],
-      ["idle_hum", 0.2],
-    ];
-  }
-  let acc = 0;
-  for (const [id, weight] of table) {
-    acc += weight;
-    if (rand < acc) return id;
-  }
-  return null; // 其余概率静默（保持安静）
-}

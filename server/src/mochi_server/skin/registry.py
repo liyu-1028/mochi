@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 # 内置 VRM 角色（ADR-0011 D6 修订）：模型经 scripts/download-vrm-assets.mjs
 # 按固定来源下载至前端资产链 assets/skins/<id>/（gitignore，不入库），
 # 前端以相对 base URL ``/skins/<id>`` 取资源（vite dev 中间件 / 打包拷贝）。
-# 许可登记：LICENSE-Live2D.md §2。
+# 许可登记：LICENSE-ASSETS.md §1。
 BUILTIN_SKINS: list[SkinManifest] = [
     SkinManifest(
         id="mochi-vrm",
@@ -117,6 +117,11 @@ class SkinRegistry:
                 continue
             try:
                 raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("resourceType", raw.get("resource_type")) in (
+                    "static",
+                    "live2d",
+                ):
+                    continue
                 manifest = SkinManifest.model_validate(raw)
             except (OSError, json.JSONDecodeError, ValidationError) as exc:
                 logger.warning("用户皮肤 %s 清单校验失败，跳过：%s", entry.name, exc)

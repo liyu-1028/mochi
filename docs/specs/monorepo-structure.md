@@ -32,7 +32,7 @@ mochi/
 │   ├── src/mochi_server/
 │   ├── config.example.toml
 │   └── pyproject.toml
-├── assets/                     # 角色资产（许可与代码隔离，见 LICENSE-Live2D.md）
+├── assets/                     # 角色资产（许可与代码隔离，见 LICENSE-ASSETS.md）
 │   └── skins/                  # 内置皮肤包（每个皮肤一个目录 + skin.json）
 ├── docs/                       # 全部规范与文档
 │   ├── adr/                    # 架构决策记录

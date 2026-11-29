@@ -19,7 +19,6 @@ from fastapi.responses import FileResponse
 from ..config import AppConfig
 from ..paths import get_skins_dir
 from ..skin.importer import ZIP_MAGIC, import_vrm_skin, import_zip_skin
-from ..skin.motion_pack import import_motion_pack
 from ..skin.registry import SkinRegistry
 from ..skin_manifest import manifest_to_summary
 from .config_routes import _apply, _config_path, _registry
@@ -63,25 +62,9 @@ async def import_skin(
     else:
         raise HTTPException(
             status_code=422,
-            detail="不支持的文件格式（请选择 .vrm 角色文件或 zip 皮肤包；PNG 图片导入已随静态皮肤类型下线）",
+            detail="不支持的文件格式（请选择 .vrm 角色文件或 VRM 皮肤包）",
         )
     logger.info("导入皮肤：%s（%s）", manifest.id, manifest.resource_type)
-    return manifest_to_summary(
-        manifest, source="user", base_url=skin_registry.user_base_url(manifest.id)
-    ).model_dump(by_alias=True, exclude_none=True)
-
-
-@router.post("/skins/import-motion-pack", status_code=200)
-async def import_motion_pack_route(request: Request, file: UploadFile) -> dict:
-    """导入动作扩展包（G4）：给已导入的用户皮肤追加原创 motion3.json 动作。"""
-    skin_registry = _skin_registry(request)
-    content = await file.read()
-    if content[:4] != ZIP_MAGIC:
-        raise HTTPException(
-            status_code=422,
-            detail="不支持的文件格式（动作扩展包须为 zip，内含 pack.json）",
-        )
-    manifest = import_motion_pack(content, skin_registry)
     return manifest_to_summary(
         manifest, source="user", base_url=skin_registry.user_base_url(manifest.id)
     ).model_dump(by_alias=True, exclude_none=True)
@@ -110,9 +93,12 @@ async def delete_skin(skin_id: str, request: Request) -> None:
 @router.get("/user-skins/{skin_id}/{path:path}")
 async def get_user_skin_file(skin_id: str, path: str, request: Request) -> FileResponse:
     """用户皮肤静态资源（CORS 继承应用级中间件）。路径穿越 → 404。"""
-    _skin_registry(request)
+    registry = _skin_registry(request)
+    if registry.is_builtin(skin_id) or not registry.has(skin_id):
+        raise HTTPException(status_code=404, detail="资源不存在")
     base = get_skins_dir().resolve()
-    target = (base / skin_id / path).resolve()
-    if not target.is_relative_to(base) or not target.is_file():
+    skin_dir = (base / skin_id).resolve()
+    target = (skin_dir / path).resolve()
+    if skin_dir.parent != base or not target.is_relative_to(skin_dir) or not target.is_file():
         raise HTTPException(status_code=404, detail="资源不存在")
     return FileResponse(target)

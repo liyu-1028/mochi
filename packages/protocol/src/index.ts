@@ -238,13 +238,13 @@ export const SEMANTIC_ACTIONS = [
   "doze",
   // wink（眨眼）：舞台指示解析（M-F）新增——参数包络实现，无需模型自带 motion
   "wink",
-  // G1（L1 包络扩容）：嘟嘴/大笑/扭捏/警觉——均参数包络实现，任何 Cubism 模型可演
+  // 补充的语义动作
   "pout",
   "laugh",
   "shy_shake",
   "alert",
   // G5（2b 资产解锁）：跳跃/转圈/鞠躬——无内置兑底，仅当皮肤扩展包提供
-  // 对应 motion3.json 才可演；能力注入（G2）保证模型只在皮肤真的有时才会选出
+  // 对应 VRMA 才可演，AI 只选择已配置且授权的动作
   "jump",
   "spin",
   "bow",

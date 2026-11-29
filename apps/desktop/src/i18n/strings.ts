@@ -250,8 +250,6 @@ const zhCN: StringTable = {
   "skins.createHint":
     "使用 VRoid Studio 设计外貌与服装，完成后选择「导出为 VRM」，再回到这里导入 .vrm 文件。.vroid 工程文件需要先导出。",
   "skins.importing": "导入中…",
-  "skins.importPack": "导入动作扩展包（给当前皮肤加动作）",
-  "skins.importingPack": "导入扩展包中…",
   "skins.errorLoad": "皮肤列表加载失败",
   "skins.errorSave": "皮肤操作失败",
   "skins.creditIllustration": "原画",
@@ -287,7 +285,7 @@ const zhCN: StringTable = {
   "tools.step": "步骤 {n}",
   "tools.stopTask": "停止任务",
 
-  // 角色状态/情绪（CharacterBadge 占位/降级渲染，Live2D 加载失败路径可见）
+  // 角色状态/情绪（CharacterBadge 占位/降级渲染）
   "character.state.idle": "待机中",
   "character.state.talking": "说话中",
   "character.state.thinking": "思考中",
@@ -554,8 +552,6 @@ const en: StringTable = {
   "skins.createHint":
     "Design a character in VRoid Studio, choose Export as VRM, then import the .vrm file here. Export .vroid project files to VRM first.",
   "skins.importing": "Importing…",
-  "skins.importPack": "Import motion pack (add actions to a skin)",
-  "skins.importingPack": "Importing motion pack…",
   "skins.errorLoad": "Failed to load skins",
   "skins.errorSave": "Skin operation failed",
   "skins.creditIllustration": "Illustration",

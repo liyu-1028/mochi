@@ -11,7 +11,7 @@ describe("normalizeGaze：坐标归一化", () => {
     expect(normalizeGaze(210, 130, RECT)).toEqual({ x: 0, y: 0 });
   });
 
-  it("右侧边缘 → x 为灵敏度上限；屏幕下方 → y 为负（Live2D Y 向上）", () => {
+  it("右侧边缘 → x 为灵敏度上限；屏幕下方 → y 为负（场景 Y 向上）", () => {
     const right = normalizeGaze(420, 130, RECT);
     expect(right.x).toBeCloseTo(GAZE_SENSITIVITY);
     const bottom = normalizeGaze(210, 260, RECT);

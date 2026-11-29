@@ -20,8 +20,8 @@ def _minimal(**over) -> dict:
     return {
         "id": "t",
         "name": "T",
-        "resourceType": "live2d",
-        "modelFile": "m.model3.json",
+        "resourceType": "vrm",
+        "modelFile": "model.vrm",
         **over,
     }
 
@@ -33,10 +33,8 @@ def _minimal(**over) -> dict:
 
 def test_minimal_manifest_defaults():
     m = SkinManifest.model_validate(_minimal())
-    assert m.resource_type == "live2d"
+    assert m.resource_type == "vrm"
     assert m.version == "1.0.0"
-    assert m.capabilities.motion_groups == []
-    assert m.capabilities.expressions == []
     assert m.credits == {}
 
 
@@ -44,7 +42,7 @@ def test_id_pattern_enforced():
     for bad in ("UPPER", "-leading", "with_underscore", "a" * 33, ""):
         with pytest.raises(ValidationError):
             SkinManifest.model_validate(_minimal(id=bad))
-    for good in ("a", "mochi-julia", "live2d-hiyori"):
+    for good in ("a", "mochi-julia", "vrm-mochi"):
         assert SkinManifest.model_validate(_minimal(id=good)).id == good
 
 
@@ -53,25 +51,21 @@ def test_resource_type_static_rejected():
     with pytest.raises(ValidationError):
         SkinManifest.model_validate(_minimal(resourceType="static"))
     with pytest.raises(ValidationError):
-        SkinManifest.model_validate(_minimal(resourceType="spine"))
+        SkinManifest.model_validate(_minimal(resourceType="live2d"))
 
 
 def test_model_file_required():
     with pytest.raises(ValidationError):
-        SkinManifest.model_validate({"id": "t", "name": "T", "resourceType": "live2d"})
+        SkinManifest.model_validate({"id": "t", "name": "T", "resourceType": "vrm"})
 
 
 def test_camel_and_snake_case_both_accepted():
-    by_camel = SkinManifest.model_validate(
-        _minimal(cubismVersion=4, capabilities={"motionGroups": ["Idle"]})
-    )
-    assert by_camel.cubism_version == 4
-    assert by_camel.capabilities.motion_groups == ["Idle"]
-
     by_snake = SkinManifest.model_validate(
-        {"id": "t", "name": "T", "resource_type": "live2d", "model_file": "m.model3.json"}
+        {"id": "t", "name": "T", "resource_type": "vrm", "model_file": "model.vrm"}
     )
-    assert by_snake.model_file == "m.model3.json"
+    assert by_snake.model_dump(by_alias=True) == SkinManifest.model_validate(_minimal()).model_dump(
+        by_alias=True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -82,8 +76,8 @@ def test_camel_and_snake_case_both_accepted():
 def test_dump_by_alias_roundtrip():
     m = SkinManifest.model_validate(_minimal(license="MIT"))
     dumped = m.model_dump(by_alias=True, exclude_none=True)
-    assert dumped["resourceType"] == "live2d"
-    assert dumped["modelFile"] == "m.model3.json"
+    assert dumped["resourceType"] == "vrm"
+    assert dumped["modelFile"] == "model.vrm"
     # 别名输出可再读回
     assert SkinManifest.model_validate(dumped).id == "t"
 
@@ -96,18 +90,16 @@ def test_manifest_to_summary():
     assert s.resource_base_url.endswith("/user-skins/t")
     dumped = s.model_dump(by_alias=True)
     assert dumped["resourceBaseUrl"] == s.resource_base_url
-    assert dumped["resourceType"] == "live2d"
+    assert dumped["resourceType"] == "vrm"
 
 
 def test_summary_carries_full_manifest_for_rendering():
     """前端渲染依赖清单字段：摘要必须带全量清单（回归防线）。"""
     m = SkinManifest.model_validate(
         _minimal(
-            capabilities={"motionGroups": ["Idle", "TapBody"]},
             actions=[
                 {
                     "id": "flick_head",
-                    "live2d": {"motionGroups": ["Tap"]},
                     "agentSelectable": True,
                 }
             ],
@@ -116,8 +108,9 @@ def test_summary_carries_full_manifest_for_rendering():
     dumped = manifest_to_summary(
         m, source="user", base_url="http://127.0.0.1:8199/user-skins/t"
     ).model_dump(by_alias=True, exclude_none=True)
-    assert dumped["capabilities"]["motionGroups"] == ["Idle", "TapBody"]
-    assert dumped["actions"][0]["live2d"]["motionGroups"] == ["Tap"]
+    assert dumped["modelFile"] == "model.vrm"
+    assert dumped["actions"][0]["id"] == "flick_head"
+    assert dumped["actions"][0]["agentSelectable"]
 
 
 def test_m0_minimal_manifest_still_loads():
@@ -126,10 +119,8 @@ def test_m0_minimal_manifest_still_loads():
         "id": "legacy",
         "name": "Legacy",
         "version": "1.0.0",
-        "resourceType": "live2d",
+        "resourceType": "vrm",
         "license": "X",
-        "modelFile": "m.model3.json",
-        "cubismVersion": 3,
+        "modelFile": "model.vrm",
     }
-    m = SkinManifest.model_validate(raw)
-    assert m.capabilities.motion_groups == []
+    assert SkinManifest.model_validate(raw).model_file == "model.vrm"

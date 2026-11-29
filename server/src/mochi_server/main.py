@@ -195,16 +195,13 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             "已发现" if probe.available else "未发现",
         )
     registry = app.state.registry
-    if (
-        registry is not None
-        and registry.config.character.active_skin == "seed-san"
-        and not app.state.skin_registry.has("seed-san")
-    ):
+    active_skin = registry.config.character.active_skin if registry is not None else ""
+    if registry is not None and active_skin and not app.state.skin_registry.has(active_skin):
         config = registry.config.model_copy(deep=True)
         config.character.active_skin = "mochi-vrm"
         save_config(app.state.config_path, config)
         registry.update_config(config)
-        logger.info("已移除的 Seed-san 装扮已切换为 Mochi")
+        logger.info("不可用的装扮 %s 已切换为 Mochi", active_skin)
     # 端口发现（M1-S0）：uvicorn 的端口经 MOCHI_SIDECAR_PORT 约定，就绪即写。
     # 注：lifespan 先于 socket 监听执行，前端连接由重连机制兜住毫秒级窗口。
     write_runtime_file(resolve_port())

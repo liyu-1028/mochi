@@ -22,15 +22,15 @@ def _zip_skin(**manifest_over) -> bytes:
     manifest = {
         "id": "zipcat",
         "name": "ZipCat",
-        "resourceType": "live2d",
-        "modelFile": "m.model3.json",
+        "resourceType": "vrm",
+        "modelFile": "model.vrm",
     }
     manifest.update(manifest_over)
     manifest = {k: v for k, v in manifest.items() if v is not None}
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("skin.json", json.dumps(manifest))
-        zf.writestr("m.model3.json", b'{"type":"Model"}')
+        zf.writestr("model.vrm", _vrm_file())
     return buf.getvalue()
 
 
@@ -51,14 +51,21 @@ def _post(client, content: bytes, filename="up.bin", **forms):
 # ---------------------------------------------------------------------------
 
 
-def test_import_zip_live2d(client):
+def test_import_zip_vrm(client):
     resp = _post(client, _zip_skin())
     assert resp.status_code == 201
     body = resp.json()
     assert body["source"] == "user"
-    assert body["resourceType"] == "live2d"
+    assert body["resourceType"] == "vrm"
     assert (get_skins_dir() / "zipcat" / "skin.json").is_file()
-    assert (get_skins_dir() / "zipcat" / "m.model3.json").is_file()
+    assert (get_skins_dir() / "zipcat" / "model.vrm").is_file()
+
+
+def test_import_zip_live2d_is_rejected(client):
+    response = _post(client, _zip_skin(resourceType="live2d"))
+    assert response.status_code == 422
+    assert "请导入 VRM" in response.json()["detail"]
+    assert not (get_skins_dir() / "zipcat").exists()
 
 
 def test_import_zip_missing_model_file_422(client):
@@ -67,9 +74,7 @@ def test_import_zip_missing_model_file_422(client):
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr(
             "skin.json",
-            json.dumps(
-                {"id": "z2", "name": "Z", "resourceType": "live2d", "modelFile": "nope.json"}
-            ),
+            json.dumps({"id": "z2", "name": "Z", "resourceType": "vrm", "modelFile": "nope.json"}),
         )
     resp = _post(client, buf.getvalue())
     assert resp.status_code == 422
@@ -80,7 +85,7 @@ def test_import_zip_manifest_without_model_file_422(client):
     """清单缺 modelFile 字段 → 清单校验失败。"""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("skin.json", json.dumps({"id": "z3", "name": "Z", "resourceType": "live2d"}))
+        zf.writestr("skin.json", json.dumps({"id": "z3", "name": "Z", "resourceType": "vrm"}))
     resp = _post(client, buf.getvalue())
     assert resp.status_code == 422
     assert "skin.json 校验失败" in resp.json()["detail"]
@@ -97,7 +102,7 @@ def test_import_zip_static_manifest_rejected_friendly(client):
         zf.writestr("a.png", b"png")
     resp = _post(client, buf.getvalue())
     assert resp.status_code == 422
-    assert "静态皮肤类型已下线" in resp.json()["detail"]
+    assert "格式已下线" in resp.json()["detail"]
 
 
 def test_import_zip_conflict_409(client):
@@ -116,11 +121,11 @@ def test_import_zip_nested_top_dir_flattened(client):
         manifest = {
             "id": "nested",
             "name": "N",
-            "resourceType": "live2d",
-            "modelFile": "m.model3.json",
+            "resourceType": "vrm",
+            "modelFile": "model.vrm",
         }
         zf.writestr("pkg/skin.json", json.dumps(manifest))
-        zf.writestr("pkg/m.model3.json", b'{"type":"Model"}')
+        zf.writestr("pkg/model.vrm", _vrm_file())
     resp = _post(client, buf.getvalue())
     assert resp.status_code == 201
     assert (get_skins_dir() / "nested" / "skin.json").is_file()
@@ -129,7 +134,7 @@ def test_import_zip_nested_top_dir_flattened(client):
 def test_import_zip_missing_manifest_422(client):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("m.model3.json", b"{}")
+        zf.writestr("model.vrm", b"{}")
     resp = _post(client, buf.getvalue())
     assert resp.status_code == 422
     assert "skin.json" in resp.json()["detail"]
@@ -146,7 +151,7 @@ def test_import_zip_slip_blocked(client):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("skin.json", json.dumps(_zip_skin_payload()))
-        zf.writestr("m.model3.json", b'{"type":"Model"}')  # 资源齐备，唯一违规是越权成员
+        zf.writestr("model.vrm", _vrm_file())  # 资源齐备，唯一违规是越权成员
         zf.writestr("../evil.png", b"x")
     resp = _post(client, buf.getvalue())
     assert resp.status_code == 422
@@ -158,8 +163,8 @@ def _zip_skin_payload() -> dict:
     return {
         "id": "slip",
         "name": "S",
-        "resourceType": "live2d",
-        "modelFile": "m.model3.json",
+        "resourceType": "vrm",
+        "modelFile": "model.vrm",
     }
 
 
@@ -172,13 +177,13 @@ def test_import_png_rejected_friendly(client):
     """PNG 导入已下线：给出可读文案。"""
     resp = _post(client, b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
     assert resp.status_code == 422
-    assert "PNG 图片导入已随静态皮肤类型下线" in resp.json()["detail"]
+    assert "请选择 .vrm" in resp.json()["detail"]
 
 
 def test_import_unknown_format_422(client):
     resp = _post(client, b"\x00\x01\x02\x03garbage")
     assert resp.status_code == 422
-    assert "zip 皮肤包" in resp.json()["detail"]
+    assert "VRM 皮肤包" in resp.json()["detail"]
 
 
 def _vrm_file(*, version="1.0", meta=None, extensions=None, resources=None) -> bytes:

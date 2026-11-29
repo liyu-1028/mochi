@@ -18,8 +18,8 @@ def _write_user_skin(skin_id: str, **over) -> None:
     manifest = {
         "id": skin_id,
         "name": skin_id,
-        "resourceType": "live2d",
-        "modelFile": "m.model3.json",
+        "resourceType": "vrm",
+        "modelFile": "model.vrm",
         **over,
     }
     (skin_dir / "skin.json").write_text(json.dumps(manifest), encoding="utf-8")

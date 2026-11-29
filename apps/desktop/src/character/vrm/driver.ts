@@ -7,9 +7,6 @@
  * - L3 颜值：expressionManager（情绪基调 + face 覆写 + 程序化眨眼）+ lookAt
  *   视线 + 口型（aa），独立于骨骼层叠加。
  *
- * 与 Live2D driver 的关系：并行实现（D8 双栈），不共享 CharacterDriver 接口——
- * P1 观感 gate 后 Live2D 拆除时再统一收敛。
- *
  * 待机资产经 normalized 骨架重定向；换模型/调动作前仍需验证姿态和取景。
  */
 import * as THREE from "three";
@@ -37,7 +34,7 @@ const EMOTION_PRESET: Record<Emotion, { preset: string; weight: number }> = {
   angry: { preset: "angry", weight: 0.65 },
 };
 
-/** face 通道反射专用（非词表情绪，与 Live2D FACE_REFLEX_PRESETS 对位） */
+/** face 通道反射专用（非词表情绪） */
 const FACE_REFLEX_PRESET: Record<string, { preset: string; weight: number }> = {
   worried: { preset: "sad", weight: 0.35 },
 };
@@ -60,7 +57,7 @@ export interface VrmDriver {
   setMouthOpen(open: number): void;
   setGaze(nx: number, ny: number): void;
   setPosture(partial: Partial<PostureAngles>): void;
-  /** 命中分区（视口坐标 → Raycaster → Head/Body；语义对齐 Live2D hitTestAt） */
+  /** 命中分区（视口坐标 → Raycaster → Head/Body） */
   hitTestAt(clientX: number, clientY: number): string[];
   setFps(fps: number): void;
   /** 停止当前表演动作（idle_neutral 语义：crossfade 回 L0 基底） */

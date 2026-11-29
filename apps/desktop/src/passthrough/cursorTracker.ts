@@ -6,7 +6,7 @@
  * - useCursorPassthrough 轮询（桌面端光标处于穿透忽略区/窗外时依然可用，
  *   这是穿透改造后 mousemove 收不到事件时的关键补充）。
  *
- * 消费方（Live2D 视线 / 静态皮肤 gazeLean）每帧读取，自行 lerp 平滑；
+ * 消费方（VRM 视线）每帧读取，自行 lerp 平滑；
  * 坐标为窗口内 CSS px（原点左上），窗外值可能为负/越界，由消费方 clamp。
  */
 

@@ -109,7 +109,7 @@ DIRECTION_KEYWORDS: dict[str, tuple[str, str]] = {
     "猛地抬头": ("body", "alert"),
     "精神一振": ("body", "alert"),
     "打起精神": ("body", "alert"),
-    # -- body：G5（2b 资产解锁）——仅当皮肤扩展包提供对应 motion3.json 才可演
+    # -- body：G5（2b 资产解锁）——需要当前角色配置对应 VRMA
     "跳跃": ("body", "jump"),
     "跳了一下": ("body", "jump"),
     "蹦跳": ("body", "jump"),

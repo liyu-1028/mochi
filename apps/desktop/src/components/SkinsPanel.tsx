@@ -1,7 +1,7 @@
 /**
  * SkinsPanel —— Mochi 的衣橱（M1-S1，功能清单 3.2/3.3/3.5）。
  *
- * 列表（Mochi 与用户导入的 VRM / Live2D 角色）→ 一键激活（PUT /config/character 落盘
+ * 列表（Mochi 与用户导入的 VRM 角色）→ 一键激活（PUT /config/character 落盘
  * 持久化）→ 跨窗口经 EVENT_SKIN_CHANGED 通知主窗口重建舞台；浏览器内联
  * 降级同窗口经 onSkinActivated 回调。导入 VRM 文件或 zip 皮肤包（服务端校验，错误
  * 可读）；用户皮肤可删（confirm 二次确认）。致谢区跟随当前皮肤。
@@ -21,7 +21,7 @@ interface SkinsPanelProps {
   onSkinActivated?: (skinId: string) => void;
 }
 
-// typeof 守卫：node 测试环境无 window（core.ts isCubismCoreReady 同惯例）
+// typeof 守卫：node 测试环境无 window
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
@@ -30,7 +30,6 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
   const [activeSkinId, setActiveSkinId] = useState("");
   const [switching, setSwitching] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
-  const [importingPack, setImportingPack] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 删除两步确认（内联，与 HistoryPanel 同模式；Tauri webview 不依赖 JS 对话框）
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -51,7 +50,8 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
     };
   }, [t]);
 
-  const activeSkin = skins.find((s) => s.id === activeSkinId);
+  const activeSkin =
+    skins.find((s) => s.id === activeSkinId) ?? skins.find((s) => s.source === "builtin");
 
   async function handleActivate(skinId: string) {
     setSwitching(skinId);
@@ -82,28 +82,6 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
       setError(err instanceof Error ? err.message : t("skins.errorSave"));
     } finally {
       setImporting(false);
-    }
-  }
-
-  async function handleImportPack(e: ChangeEvent<HTMLInputElement>) {
-    // 动作扩展包（G4）：给已导入的皮肤追加 motion 动作；不换装。
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    setImportingPack(true);
-    setError(null);
-    try {
-      const updated = await skinsApi.importMotionPack(file);
-      setSkins((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-      // 目标是当前装扮：通知主窗口重新拉列表（新 motion 组须重建舞台才可演）
-      if (updated.id === activeSkinId) {
-        if (IS_TAURI) await emit(EVENT_SKIN_CHANGED, updated.id);
-        else onSkinActivated?.(updated.id);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("skins.errorSave"));
-    } finally {
-      setImportingPack(false);
     }
   }
 
@@ -221,18 +199,6 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
               onChange={(e) => void handleImport(e)}
             />
           </label>
-          {activeSkin?.resourceType === "live2d" ? (
-            <label className="btn btn--ghost">
-              {importingPack ? t("skins.importingPack") : t("skins.importPack")}
-              <input
-                type="file"
-                accept=".zip"
-                hidden
-                disabled={importingPack}
-                onChange={(e) => void handleImportPack(e)}
-              />
-            </label>
-          ) : null}
         </div>
         <p className="skins__hint">{t("skins.importHint")}</p>
         <section className="skins__guide" aria-label={t("skins.getCharacters")}>

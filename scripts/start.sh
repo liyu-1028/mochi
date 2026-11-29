@@ -78,7 +78,7 @@ WEB_ONLY=false
 [ "${1:-}" = "--web-only" ] && WEB_ONLY=true
 
 # ---------------------------------------------------------------------------
-# 公共：Ollama（可选）+ Live2D Core 兜底下载
+# 公共：Ollama（可选）与默认 VRM 资源
 # ---------------------------------------------------------------------------
 
 if command_exists ollama; then
@@ -93,8 +93,7 @@ else
   echo "· 未检测到 Ollama：可后续在设置面板填云端 Key，或先用试用模式"
 fi
 
-# Live2D Cubism Core：专有代码不入库，幂等下载（校验和一致自动跳过；失败不阻塞）
-node "${ROOT}/scripts/download-live2d-core.mjs"
+node "${ROOT}/scripts/download-vrm-assets.mjs" || exit 1
 
 # ---------------------------------------------------------------------------
 # 模式 1：默认（桌面端）—— `pnpm dev` 自动管 vite + sidecar

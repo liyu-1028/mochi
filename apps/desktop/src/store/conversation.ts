@@ -139,7 +139,7 @@ export interface ConversationState {
   lastFinishReason: string | null;
   /** 表演节拍（M-C）：run 内到达、待 cueScheduler 消费的 character.cue 队列 */
   pendingCues: Array<{ cue: CharacterCueData; ts: number }>;
-  /** 消费头部 n 条已入调度器的节拍（CharacterStage 排水后调用，保持队列语义干净） */
+  /** 消费头部 n 条已入调度器的节拍（VrmStage 排水后调用，保持队列语义干净） */
   consumePendingCues: (n: number) => void;
   /** 发过 reply cue 的 run（迟到 emotion 互斥；新回合不清空，容量截断） */
   cueRunIds: string[];

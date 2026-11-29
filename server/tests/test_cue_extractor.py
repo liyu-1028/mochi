@@ -284,19 +284,18 @@ async def test_cue_path_off_emits_no_cue_events() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _skin_with_actions(*action_ids: str, name: str = "团子·Hiyori") -> SkinManifest:
+def _skin_with_actions(*action_ids: str, name: str = "测试角色") -> SkinManifest:
     return SkinManifest.model_validate(
         {
             "id": "test-skin",
             "name": name,
-            "resourceType": "live2d",
-            "modelFile": "m.model3.json",
+            "resourceType": "vrm",
+            "modelFile": "model.vrm",
             "actions": [
                 {
                     "id": aid,
                     "channels": ["body"],
                     "agentSelectable": True,
-                    "live2d": {"motionGroups": ["Tap"]},
                 }
                 for aid in action_ids
             ],
@@ -342,7 +341,7 @@ def test_cue_prompt_does_not_teach_removed_locomotion() -> None:
 def test_cue_prompt_dynamic_injection_filters_to_skin() -> None:
     """有皮肤清单：只教皮肤可演动作（label(id) 对照 + 示例指示词 + 收窄声明）。"""
     section = cue_prompt_section(_skin_with_actions("wink", "nod"))
-    assert "当前装扮「团子·Hiyori」" in section
+    assert "当前装扮「测试角色」" in section
     assert "眨眨眼(wink)" in section
     assert "点头(nod)" in section
     assert "pout" not in section  # 未声明 → 不教
@@ -356,20 +355,18 @@ def test_cue_prompt_dynamic_excludes_unselectable() -> None:
         {
             "id": "test-skin",
             "name": "s",
-            "resourceType": "live2d",
-            "modelFile": "m.model3.json",
+            "resourceType": "vrm",
+            "modelFile": "model.vrm",
             "actions": [
                 {
                     "id": "wink",
                     "channels": ["body"],
                     "agentSelectable": True,
-                    "live2d": {"motionGroups": ["Wink"]},
                 },
                 {
                     "id": "nod",
                     "channels": ["body"],
                     "agentSelectable": False,
-                    "live2d": {"motionGroups": ["Tap"]},
                 },
             ],
         }
@@ -379,11 +376,11 @@ def test_cue_prompt_dynamic_excludes_unselectable() -> None:
     assert "nod" not in section
 
 
-def test_cue_prompt_dynamic_falls_back_when_no_semantic_actions() -> None:
-    """清单只有自定义 id（∩词表为空）→ 回落静态全词表（不教空集）。"""
+def test_cue_prompt_only_offers_emotions_when_no_semantic_actions() -> None:
+    """清单只有自定义 id 时，不提供未配置的语义动作。"""
     section = cue_prompt_section(_skin_with_actions("custom_trick"))
-    assert "当前装扮" not in section
-    assert "pout" in section
+    assert "尚未导入允许 AI 使用的 VRMA" in section
+    assert "pout" not in section
 
 
 def test_action_example_words() -> None:
@@ -403,7 +400,7 @@ async def test_cue_agent_injects_skin_capabilities() -> None:
     async for _ in agent.run(_ctx()):
         pass
     system = _system_text(model)
-    assert "当前装扮「团子·Hiyori」" in system
+    assert "当前装扮「测试角色」" in system
     assert "眨眨眼(wink)" in system
     assert "pout" not in system
 

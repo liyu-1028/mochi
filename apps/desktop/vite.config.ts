@@ -1,10 +1,11 @@
 import { cpSync, existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
-const SKINS_DIR = resolve(fileURLToPath(new URL("../../assets/skins", import.meta.url)));
+const DEFAULT_SKIN_DIR = fileURLToPath(new URL("../../assets/skins/mochi-vrm", import.meta.url));
+const DEFAULT_SKIN_URL = "/skins/mochi-vrm/";
 const DANCE_DIR = resolve(
   fileURLToPath(new URL("../../assets/prototypes/vrm-dance", import.meta.url)),
 );
@@ -38,7 +39,6 @@ function dancePrototypeAssets(): Plugin {
 
 const CONTENT_TYPES: Record<string, string> = {
   ".json": "application/json",
-  ".moc3": "application/octet-stream",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".webp": "image/webp",
@@ -57,15 +57,15 @@ function skinAssets(): Plugin {
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        // 内置角色资产；用户动作由 sidecar 提供，不复制旧示例动作包。
-        const bases: [prefix: string, dir: string][] = [["/skins/", SKINS_DIR]];
         const url = req.url ?? "";
-        const hit = bases.find(([prefix]) => url.startsWith(prefix));
-        if (!hit) return next();
-        const [prefix, dir] = hit;
-        const rel = decodeURIComponent(url.slice(prefix.length).split("?")[0]);
-        const file = resolve(dir, rel);
-        if (!file.startsWith(dir) || !existsSync(file) || !statSync(file).isFile()) {
+        if (!url.startsWith(DEFAULT_SKIN_URL)) return next();
+        const rel = decodeURIComponent(url.slice(DEFAULT_SKIN_URL.length).split("?")[0]);
+        const file = resolve(DEFAULT_SKIN_DIR, rel);
+        if (
+          !file.startsWith(DEFAULT_SKIN_DIR + sep) ||
+          !existsSync(file) ||
+          !statSync(file).isFile()
+        ) {
           return next();
         }
         res.setHeader("content-type", CONTENT_TYPES[extname(file)] ?? "application/octet-stream");
@@ -73,8 +73,8 @@ function skinAssets(): Plugin {
       });
     },
     writeBundle() {
-      if (existsSync(SKINS_DIR)) {
-        cpSync(SKINS_DIR, join(outDir, "skins"), {
+      if (existsSync(DEFAULT_SKIN_DIR)) {
+        cpSync(DEFAULT_SKIN_DIR, join(outDir, DEFAULT_SKIN_URL), {
           recursive: true,
           filter: (source) => !source.endsWith(".DS_Store"),
         });
@@ -86,6 +86,7 @@ function skinAssets(): Plugin {
 // Tauri 开发模式固定端口；envPrefix 保留 TAURI_ENV_* 供 Rust 侧构建判断
 export default defineConfig({
   plugins: [react(), skinAssets(), dancePrototypeAssets()],
+  publicDir: "static",
   clearScreen: false,
   server: {
     port: 1420,
@@ -96,7 +97,6 @@ export default defineConfig({
     // Tauri 目标基于 Chromium/WebKit，可用较新语法
     target: "es2022",
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
-    // pixi.js v6 体积较大，但桌面应用本地加载无需在意包体
     chunkSizeWarningLimit: 1000,
   },
 });

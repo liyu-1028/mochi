@@ -53,7 +53,7 @@ body {
   min-height: 0;
 }
 
-/* Live2D 画布容器：铺满舞台供 PIXI resizeTo（M0-S3）；
+/* VRM 画布容器：铺满角色舞台；
    点击角色唤起输入框（App.tsx chatOpen），手型提示可点击。
    图层契约：角色层显式钉在 z-index 0，气泡叠层（.bubbles z-index 5）
    恒定渲染在其之上；也约束画布内部任何后续层（canvas、动画 transform

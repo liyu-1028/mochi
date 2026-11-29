@@ -1,7 +1,7 @@
 /**
- * CharacterBadge —— 角色占位表现（Live2D 加载失败时的降级渲染）。
+ * CharacterBadge —— 角色占位表现（VRM 加载失败时的降级渲染）。
  *
- * 只消费 store 中的 characterState / emotion，与 Live2D 状态机
+ * 消费 store 中的 characterState / emotion，独立于角色渲染
  * 的输入契约一致（功能清单 2.2），换渲染层不改数据流。
  * 状态/情绪文案经 i18n 字典（character.state.* / character.emotion.*），
  * 跟随界面语言切换（i18n 审计 2026-08-05：原硬编码中文已接入）。

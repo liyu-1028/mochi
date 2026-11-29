@@ -20,7 +20,7 @@ export const MAX_CHARACTER_WIDTH = 360;
  *  穿透层（passthrough/useCursorPassthrough）保证不拦截桌面交互。 */
 export const MIN_WINDOW_WIDTH = 320;
 /** 静态皮肤渲染放大上限：小图拉到标准高的倍数封顶（扁平风 ≤2x 糊感可控）。
- *  Live2D 不传参（矢量模型任意缩放清晰），仅静态路径生效。 */
+ *  VRM 使用默认上限。 */
 export const MAX_STATIC_UPSCALE = 2;
 /** 活动区宽度比（I3/M-H）：窗口宽 = 角色宽 × 该比例，左右各留约半个身位
  *  余量供位置动作扩展使用；透明余量区由穿透层保证不拦桌面。
@@ -89,7 +89,7 @@ export function computeCharacterLayout(
   };
 }
 
-/** Live2D 降级（CharacterBadge 占位）时的兜底布局：沿用现状 320×400 语义。 */
+/** 角色降级为 CharacterBadge 占位时的兜底布局：沿用现状 320×400 语义。 */
 export const FALLBACK_LAYOUT: CharacterLayout = {
   winW: 320,
   winH: 400,

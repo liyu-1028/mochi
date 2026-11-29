@@ -31,7 +31,7 @@ Thumbs.db
 *.log
 logs/
 
-# Live2D Cubism Core（专有代码，脚本下载，见 scripts/download-live2d-core.mjs）
+# 旧检出可能残留的本地生成资源
 apps/desktop/public/live2d/
 
 # sidecar 生产二进制（PyInstaller 构建后落位，Tauri externalBin 读取；见 scripts/package-sidecar.sh）

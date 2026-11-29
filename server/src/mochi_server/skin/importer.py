@@ -2,9 +2,6 @@
 
 zip 皮肤包：根或单层子目录内须有 skin.json，清单与资源文件校验通过后解包；
 **逐成员校验解包路径落在皮肤目录内（zip-slip 防护）**。
-PNG 图片导入（原 3.4「图片即皮肤」）随静态皮肤类型一并下线（2026-09-28
-产品决策：只保留 Live2D 及未来扩展的动态类型）。
-
 所有失败抛 HTTPException(422/409)，detail 为可读文案供前端直接展示。
 """
 
@@ -25,7 +22,7 @@ from pydantic import ValidationError
 from ..paths import get_skins_dir
 from ..skin_manifest import SkinManifest
 
-MAX_ZIP_SIZE = 50 * 1024 * 1024  # 50MB（Live2D 包含 2048 贴图）
+MAX_ZIP_SIZE = 50 * 1024 * 1024
 MAX_ZIP_ENTRIES = 500
 
 _ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -33,8 +30,8 @@ ZIP_MAGIC = b"PK\x03\x04"
 MAX_VRM_SIZE = 50 * 1024 * 1024
 
 
-def import_vrm_skin(content: bytes, filename: str, skin_id: str | None, registry) -> SkinManifest:
-    """Import a self-contained VRM 0.x/1.0, preserving the model and embedded credits."""
+def _read_vrm_meta(content: bytes) -> dict:
+    """校验自包含的 VRM 0.x/1.0 并读取模型元数据。"""
     if len(content) > MAX_VRM_SIZE:
         raise HTTPException(status_code=422, detail="VRM 文件过大（上限 50MB）")
     try:
@@ -63,6 +60,13 @@ def import_vrm_skin(content: bytes, filename: str, skin_id: str | None, registry
                 raise ValueError("模型依赖外部资源，请导出包含贴图的完整 .vrm 文件")
     except (ValueError, TypeError, AttributeError, UnicodeDecodeError, struct.error) as exc:
         raise HTTPException(status_code=422, detail=f"VRM 校验失败：{exc}") from exc
+
+    return meta
+
+
+def import_vrm_skin(content: bytes, filename: str, skin_id: str | None, registry) -> SkinManifest:
+    """保存 VRM 原始资源及其署名。"""
+    meta = _read_vrm_meta(content)
 
     def text(value) -> str:
         return value.strip() if isinstance(value, str) else ""
@@ -119,7 +123,7 @@ def _reserve_skin_dir(skin_id: str, registry) -> None:
         raise HTTPException(
             status_code=422, detail=f"非法皮肤 ID：{skin_id}（仅限小写字母/数字/连字符）"
         )
-    if registry.has(skin_id):
+    if registry.has(skin_id) or (get_skins_dir(create=False) / skin_id).exists():
         raise HTTPException(status_code=409, detail=f"皮肤 ID 已存在：{skin_id}")
 
 
@@ -145,10 +149,11 @@ def import_zip_skin(content: bytes, skin_id: str | None, registry) -> SkinManife
         raw = json.loads(zf.read(manifest_entry))
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=422, detail=f"skin.json 校验失败：{exc}") from exc
-    if isinstance(raw, dict) and raw.get("resourceType") == "static":
-        raise HTTPException(
-            status_code=422, detail="静态皮肤类型已下线（仅支持 live2d 及未来动态类型）"
-        )
+    if isinstance(raw, dict) and raw.get("resourceType", raw.get("resource_type")) in (
+        "static",
+        "live2d",
+    ):
+        raise HTTPException(status_code=422, detail="此角色包的格式已下线，请导入 VRM 角色")
     try:
         manifest = SkinManifest.model_validate(raw)
     except ValidationError as exc:
@@ -166,12 +171,16 @@ def import_zip_skin(content: bytes, skin_id: str | None, registry) -> SkinManife
     def _resolve(rel: str) -> str:
         return f"{prefix}/{rel}" if prefix else rel
 
-    if _resolve(manifest.model_file) not in names:
+    model_entry = _resolve(manifest.model_file)
+    if model_entry not in names:
         raise HTTPException(status_code=422, detail=f"zip 内缺少模型文件：{manifest.model_file}")
 
     skin_dir = get_skins_dir() / target_id
     _assert_safe_paths(zf, skin_dir)
-    skin_dir.mkdir(parents=True, exist_ok=True)
+    if zf.getinfo(model_entry).file_size > MAX_VRM_SIZE:
+        raise HTTPException(status_code=422, detail="VRM 文件过大（上限 50MB）")
+    _read_vrm_meta(zf.read(model_entry))
+    skin_dir.mkdir(parents=True, exist_ok=False)
     zf.extractall(skin_dir)
     if prefix:
         # 单层子目录打包：提升到皮肤根目录，保持 <skins>/<id>/skin.json 约定

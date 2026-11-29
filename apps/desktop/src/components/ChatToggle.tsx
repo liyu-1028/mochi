@@ -1,7 +1,7 @@
 /**
  * ChatToggle —— 底部浮动输入条。
  *
- * - 唤起方式：点击 Mochi 角色（CharacterStage.onActivate，open 由 App 持有）
+ * - 唤起方式：点击 Mochi 角色（VrmStage.onActivate，open 由 App 持有）
  * - 展开态：半透明输入条（输入 + 发送/停止）
  * - 关闭路径统一：Esc / 点击外部 / × 按钮 / idle 超时，全部走 handleClose
  *   先播 panel-pop-out 反向动画（180ms），再通知 App 卸载面板

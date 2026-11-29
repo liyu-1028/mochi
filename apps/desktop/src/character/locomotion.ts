@@ -17,7 +17,7 @@ export const LOCOMOTION_STAY_MS = 14_000;
 /** 活动区宽度 = 角色显示宽 × 该比例（含左右余量各约 0.6 个身位）。 */
 export const LOCOMOTION_AREA_RATIO = 2.2;
 
-/** 位移/姿态目标（逻辑 px 与 Live2D 参数值）。 */
+/** 位移/姿态目标（逻辑像素与姿态角）。 */
 export interface LocomotionPose {
   /** 水平位移（px，右为正） */
   dx: number;

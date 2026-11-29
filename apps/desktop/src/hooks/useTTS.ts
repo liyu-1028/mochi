@@ -44,7 +44,7 @@ const TTS_INITIAL = {
   replyEpoch: 0,
 };
 
-/** CharacterStage 据此把播报期角色态视为 talking（服务端 text.end 后即 idle）。 */
+/** VrmStage 据此把播报期角色态视为 talking（服务端 text.end 后即 idle）。 */
 export const useTTSState = create<TTSState>(() => ({ ...TTS_INITIAL }));
 
 /** 播放令牌：stop 后使在途合成失效，避免停播后被迟到音频复活。 */

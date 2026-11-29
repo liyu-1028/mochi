@@ -6,7 +6,7 @@
  *   computeCharacterLayout 推导窗口尺寸 → applyCharacterLayout 同步 OS 窗口；
  *   气泡渲染在角色图层之上、头部侧向贴近（useBubbleSide 按屏幕位置选边），
  *   出现/消失不改变窗口尺寸
- * - 角色舞台（拖拽区）容纳 Live2D；左键唤起输入条、右键弹上下文菜单
+ * - 角色舞台（拖拽区）渲染 VRM；左键唤起输入条、右键弹上下文菜单
  * - 底部 dock 槽位：状态文案与输入条共享同一位置、互斥显示
  * - 上下文菜单（CharacterMenu）→ 打开面板独立窗口（PanelShell，屏幕居中，
  *   不再以遮罩层挤在角色窗口内）
@@ -19,7 +19,6 @@ import { configApi } from "./api/configClient";
 import { skinsApi, type SkinSummary } from "./api/skinsClient";
 import { subscribeRuntimePort } from "./api/sidecarRuntime";
 import { CharacterMenu, type MenuItemId } from "./components/CharacterMenu";
-import { CharacterStage } from "./components/CharacterStage";
 import { VrmStage } from "./components/VrmStage";
 import { ChatToggle } from "./components/ChatToggle";
 import { HistoryPanel } from "./components/HistoryPanel";
@@ -73,7 +72,7 @@ export default function App() {
   const sidecarHint = useSidecarStatus();
   const { t } = useI18n();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  // 输入框开关上提到 App：点击角色唤起（CharacterStage.onActivate）
+  // 输入框开关上提到 App：点击角色唤起（VrmStage.onActivate）
   const [chatOpen, setChatOpen] = useState(false);
   // 浏览器环境（无 Tauri runtime）的面板内联降级状态；桌面端恒为 null
   const [inlinePanel, setInlinePanel] = useState<PanelId | null>(null);
@@ -85,11 +84,6 @@ export default function App() {
   // 布局倒置：角色尺寸是窗口尺寸的事实源。初始兜底布局，模型加载完成
   // 切换为按模型包围盒推导的布局并同步 OS 窗口（dev:web 下 no-op）
   const [layout, setLayout] = useState<CharacterLayout>(FALLBACK_LAYOUT);
-  const handleModelReady = useCallback(
-    (modelWidth: number, modelHeight: number, maxUpscale?: number) =>
-      setLayout(computeCharacterLayout(modelWidth, modelHeight, maxUpscale)),
-    [],
-  );
   const handleStageFallback = useCallback(() => setLayout(FALLBACK_LAYOUT), []);
   const handleVrmModelReady = useCallback(
     (modelWidth: number, modelHeight: number) =>
@@ -100,8 +94,7 @@ export default function App() {
     void applyCharacterLayout(layout);
   }, [layout]);
 
-  // 点击区域收敛：角色本体命中判定由 CharacterStage 提供（alpha 掩码 +
-  // 分区兑底）；窗口内其余 UI（dock/气泡/菜单）始终可交互，透明区域穿透
+  // 点击区域收敛：角色本体命中判定由 VrmStage 提供；窗口内其余 UI（dock/气泡/菜单）始终可交互，透明区域穿透
   const characterHitRef = useRef<(x: number, y: number) => boolean>(() => true);
   const handleHitTestReady = useCallback((hit: ((x: number, y: number) => boolean) | null) => {
     characterHitRef.current = hit ?? (() => true);
@@ -109,7 +102,7 @@ export default function App() {
   const interactiveAt = useCallback((x: number, y: number) => {
     const el = document.elementFromPoint(x, y);
     if (!el) return true;
-    // 角色舞台内：交由掩码判定；其余元素（dock/输入条/气泡/菜单）均保留交互
+    // 角色舞台内：交由模型命中判定；其余元素（dock/输入条/气泡/菜单）均保留交互
     if (el instanceof HTMLElement && el.closest(".character-stage")) {
       return characterHitRef.current(x, y);
     }
@@ -148,7 +141,7 @@ export default function App() {
     };
   }, []);
   // 默认角色回落（ADR-0011 D6 修订）：active_skin 未设置/失配时取首个内置
-  // VRM 角色——fresh install 即有两个默认角色可切换，应用永不「无角色」
+  // VRM 角色
   const activeSkin = useMemo(
     () =>
       skins.find((s) => s.id === activeSkinId) ?? skins.find((s) => s.source === "builtin") ?? null,
@@ -277,25 +270,14 @@ export default function App() {
           透明区域不再拖窗/唤起；窗口层透明区鼠标穿透见 useCursorPassthrough）。
           气泡区放在拖拽区外，避免点击气泡误触发拖动 */}
       <div className="app__stage">
-        {activeSkin?.resourceType === "vrm" ? (
-          <VrmStage
-            skin={activeSkin}
-            onActivate={() => setChatOpen(true)}
-            onContextMenu={(x, y) => setMenu({ x, y })}
-            onModelReady={handleVrmModelReady}
-            onFallback={handleStageFallback}
-            onHitTestReady={handleHitTestReady}
-          />
-        ) : (
-          <CharacterStage
-            skin={activeSkin}
-            onActivate={() => setChatOpen(true)}
-            onContextMenu={(x, y) => setMenu({ x, y })}
-            onModelReady={handleModelReady}
-            onFallback={handleStageFallback}
-            onHitTestReady={handleHitTestReady}
-          />
-        )}
+        <VrmStage
+          skin={activeSkin}
+          onActivate={() => setChatOpen(true)}
+          onContextMenu={(x, y) => setMenu({ x, y })}
+          onModelReady={handleVrmModelReady}
+          onFallback={handleStageFallback}
+          onHitTestReady={handleHitTestReady}
+        />
       </div>
       <SpeechBubbleArea onRespondIntent={respondIntent} />
       <ToolActivity confirmTool={confirmTool} onStop={cancelRun} />

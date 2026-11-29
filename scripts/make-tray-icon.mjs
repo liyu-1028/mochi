@@ -5,7 +5,7 @@
  * 产物（提交入库，勿手工改）：
  * - apps/desktop/src/trayIcons.ts —— 前端内联 base64（唯一运行时来源；
  *   release 下 webview 走 tauri:// 资源协议，fetch 静态资源不可靠，故内联）
- * - apps/desktop/public/tray-icon-*.png —— 预览/留档副本
+ * - apps/desktop/static/tray-icon-*.png —— 预览/留档副本
  *
  * 图标语义：tray-icon-template 为 macOS 菜单栏 template 图
  * （纯黑 + alpha 轮廓，系统按深浅色自动着色）：带耳朵的团子剪影；
@@ -19,7 +19,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const PUBLIC_DIR = join(ROOT, "apps", "desktop", "public");
+const PUBLIC_DIR = join(ROOT, "apps", "desktop", "static");
 mkdirSync(PUBLIC_DIR, { recursive: true });
 
 // --- macOS template：44x44（菜单栏 @2x），黑色剪影 + alpha -----------------

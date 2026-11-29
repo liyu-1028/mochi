@@ -80,7 +80,7 @@ SEMANTIC_ACTIONS = (
     "laugh",  # G1：大笑——参数包络实现
     "shy_shake",  # G1：扭捏（左右小摇+脸红）——参数包络实现
     "alert",  # G1：警觉（猛抬头+睁眼）——参数包络实现
-    # G5（2b 资产解锁）：无内置兑底，仅当皮肤扩展包提供对应 motion3.json 才可演
+    # G5（2b 资产解锁）：需要当前角色配置对应 VRMA
     "jump",
     "spin",
     "bow",

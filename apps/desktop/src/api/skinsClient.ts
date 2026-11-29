@@ -7,33 +7,8 @@
  */
 import { resolveHttpBaseUrl } from "./configClient";
 
-export type ResourceTypeId = "live2d" | "vrm";
+export type ResourceTypeId = "vrm";
 export type SkinSource = "builtin" | "user";
-
-/** 包络关键帧点：[t(ms), value]（skin.json v3，G3）。 */
-export type ParamEnvelopePoint = readonly [number, number];
-
-/** 单参数关键帧。 */
-export interface ParamEnvelopeKeyframe {
-  param: string;
-  points: readonly ParamEnvelopePoint[];
-}
-
-/** 声明式参数包络（skin.json v3，G3）：皮肤作者免 Editor 自定义动作。 */
-export interface ParamEnvelopeBinding {
-  durationMs: number;
-  easing?: "linear" | "smoothstep";
-  keyframes: readonly ParamEnvelopeKeyframe[];
-}
-
-/** 语义动作实现绑定（skin.json v2，M-A；v3 增 paramEnvelope）。 */
-export interface Live2dActionBinding {
-  /** 与服务端一致：缺省 = 空列表（包络-only 绑定合法） */
-  motionGroups?: readonly string[];
-  expression?: string;
-  /** v3：声明式参数包络；声明后任何 Cubism 模型可演（缺参数运行时静默跳过）。 */
-  paramEnvelope?: ParamEnvelopeBinding;
-}
 
 export type ActionKind = "oneshot" | "loop";
 export type InterruptPolicy = "replace" | "queue" | "ignore";
@@ -43,7 +18,6 @@ export interface SkinAction {
   id: string;
   kind?: ActionKind;
   channels?: readonly string[];
-  live2d?: Live2dActionBinding;
   /** 0~100，越高越优先（调度语义 M-B 生效） */
   priority?: number;
   interruptPolicy?: InterruptPolicy;
@@ -63,9 +37,7 @@ export interface SkinManifest {
   version: string;
   resourceType: ResourceTypeId;
   license: string;
-  cubismVersion?: number;
   modelFile?: string;
-  capabilities?: { motionGroups: readonly string[]; expressions: readonly string[] };
   actions?: readonly SkinAction[];
   credits?: Record<string, string>;
 }
@@ -104,17 +76,6 @@ export const skinsApi = {
     const formData = new FormData();
     formData.append("file", file);
     return request("/skins/import", { method: "POST", body: formData, headers: undefined });
-  },
-
-  /** 导入动作扩展包（G4）：给已导入的皮肤追加动作；不设 Content-Type 由浏览器定 boundary。 */
-  importMotionPack: (file: File): Promise<SkinSummary> => {
-    const formData = new FormData();
-    formData.append("file", file);
-    return request("/skins/import-motion-pack", {
-      method: "POST",
-      body: formData,
-      headers: undefined,
-    });
   },
 
   deleteSkin: (id: string): Promise<void> =>

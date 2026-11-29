@@ -96,7 +96,7 @@ jobs:
           tar -xzf "$INPUT_DIR/mochi-build-motions.tar.gz" -C assets/local-motions/mochi-vrm-defaults
           test -f assets/local-motions/mochi-vrm-defaults/index.json
 
-      # beforeBuildCommand 会依次执行：Live2D Core + VRM 模型下载 → sidecar PyInstaller
+      # beforeBuildCommand 会依次执行：VRM 模型下载 → sidecar PyInstaller
       # 打包 → tsc → vite build，随后 cargo release + 打 ${{ matrix.bundles }}
       - name: 构建安装包
         env:
