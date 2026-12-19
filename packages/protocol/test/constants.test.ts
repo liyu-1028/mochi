@@ -19,6 +19,7 @@ import {
   CUE_SOURCES,
   CUE_SYNC,
   EVENT_TYPES,
+  isCuePose,
   type CompanionIntentData,
   type CompanionSignalData,
   INTENT_ACTIONS,
@@ -95,6 +96,7 @@ describe("character.cue 负载（协议规范 §5.6，M-C）", () => {
   const cueFixturePath = fileURLToPath(new URL("../testdata/character-cue.json", import.meta.url));
   const cueFixture = JSON.parse(readFileSync(cueFixturePath, "utf-8")) as {
     event: { type: string; data: CharacterCueData };
+    pose: unknown;
     expectedEnums: Record<string, string[]>;
   };
 
@@ -114,6 +116,16 @@ describe("character.cue 负载（协议规范 §5.6，M-C）", () => {
     expect(data.priority).toBe(45);
     expect(data.interruptPolicy).toBe("replace");
     expect(data.ttlMs).toBe(15000);
+  });
+
+  it("accepts the shared pose and rejects invalid limits and unknown joints", () => {
+    const pose = cueFixture.pose;
+    if (!isCuePose(pose)) throw new Error("Invalid golden pose");
+    expect(isCuePose({ ...pose, pitch: 16 })).toBe(false);
+    expect(isCuePose({ ...pose, yaw: NaN })).toBe(false);
+    expect(isCuePose({ ...pose, leftArm: -1 })).toBe(false);
+    expect(isCuePose({ ...pose, durationMs: 2401 })).toBe(false);
+    expect(isCuePose({ ...pose, hips: 3 })).toBe(false);
   });
 
   it("cue 枚举与夹具 expectedEnums 一致", () => {
@@ -170,6 +182,7 @@ describe("companion.intent 事件（协议 §5.7，M-D）", () => {
   it("夹具负载字段与 TS 类型形态一致（结构回归锚点）", () => {
     const data = fixture.event.data;
     expect(typeof data.intentId).toBe("string");
+    expect(data.autonomous).toBe(false);
     expect(INTENT_ACTIONS).toContain(data.action);
     expect(SIGNAL_KINDS).toContain(data.kind);
     for (const q of data.quickReplies) {

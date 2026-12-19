@@ -21,6 +21,15 @@
       "ttlMs": 15000
     }
   },
+  "pose": {
+    "durationMs": 1600,
+    "pitch": 4,
+    "yaw": 0,
+    "tilt": 14,
+    "lean": 4,
+    "leftArm": 0,
+    "rightArm": 35
+  },
   "expectedEnums": {
     "CUE_SOURCES": ["reflex", "reply", "system", "proactive"],
     "CUE_SYNC": ["immediate", "speech_start", "sentence_boundary", "speech_end"],

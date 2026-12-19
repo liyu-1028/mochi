@@ -27,6 +27,7 @@
       "tool_needs_user",
       "idle",
       "focus_session",
+      "focus_guard",
       "commitment_due",
       "context_summary",
       "intent_response"

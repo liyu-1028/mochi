@@ -86,16 +86,18 @@
 经打扰门控（调研报告 §8.6）决定。信号源在两端（前端：idle/触摸；服务端：工具事件），
 统一汇聚到服务端。
 
-| 字段         | 类型               | 说明                                                                                                                                                                           |
-| ------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `signalId`   | `string`           | 客户端生成的去重 id                                                                                                                                                            |
-| `kind`       | `SIGNAL_KINDS`     | `touch \| drag \| message \| tool_started \| tool_finished \| tool_failed \| tool_needs_user \| idle \| focus_session \| commitment_due \| context_summary \| intent_response` |
-| `occurredAt` | `number`           | 信号发生时刻（epoch ms）                                                                                                                                                       |
-| `salience`   | `0 \| 1 \| 2 \| 3` | 显著性（弱/普通/强，调研报告 §4.2）                                                                                                                                            |
-| `dedupeKey?` | `string`           | 同主题合并/冷却键（如 `tool:bash`）                                                                                                                                            |
-| `notBefore?` | `number`           | 最早允许处理时刻（epoch ms）；引擎不早于此触发                                                                                                                                 |
-| `expiresAt?` | `number`           | 过期时刻；过期信号无声丢弃                                                                                                                                                     |
-| `payload`    | `object`           | kind 相关事实载荷（如工具失败次数、连续活跃时长）                                                                                                                              |
+| 字段         | 类型               | 说明                                                                                                                                                                                          |
+| ------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `signalId`   | `string`           | 客户端生成的去重 id                                                                                                                                                                           |
+| `kind`       | `SIGNAL_KINDS`     | `touch \| drag \| message \| tool_started \| tool_finished \| tool_failed \| tool_needs_user \| idle \| focus_session \| focus_guard \| commitment_due \| context_summary \| intent_response` |
+| `occurredAt` | `number`           | 信号发生时刻（epoch ms）                                                                                                                                                                      |
+| `salience`   | `0 \| 1 \| 2 \| 3` | 显著性（弱/普通/强，调研报告 §4.2）                                                                                                                                                           |
+| `dedupeKey?` | `string`           | 同主题合并/冷却键（如 `tool:bash`）                                                                                                                                                           |
+| `notBefore?` | `number`           | 最早允许处理时刻（epoch ms）；引擎不早于此触发                                                                                                                                                |
+| `expiresAt?` | `number`           | 过期时刻；过期信号无声丢弃                                                                                                                                                                    |
+| `payload`    | `object`           | kind 相关事实载荷（如工具失败次数、连续活跃时长）                                                                                                                                             |
+
+`focus_guard` 的载荷只包含 `{ active: boolean }`。客户端仅在安静状态变化或重连时同步，信号不含应用标识、按键次数或窗口信息。服务端丢弃挂起和新到的自主搭话，保留用户指定的提醒。解除后不补发。无效载荷忽略。
 
 `kind: "intent_response"` 为 ask_intent 快速操作的回传：
 `payload: { intentId, decision: "later" \| "dismiss" \| "now" }`
@@ -182,8 +184,31 @@ state   ∈ idle | talking | thinking | working | error | sleeping
 #### character.cue 负载（M-C）
 
 一次回答中的单个表演节拍；与 `text.*` 同一 run 内关联，语音可用时与 TTS 分句对齐。
-控制信息不进气泡、不进 TTS；模型只能选择 agentSelectable 动作 id，
-服务端白名单强校验（越权/未知 id 丢弃并计数，§11 铁律）。
+控制信息不进气泡、不进 TTS。资产动作只允许 agentSelectable 动作 id（§11）。
+另可下发独立的 `channels.pose`，它不查找资源或选择动作 id。旧客户端可忽略这个可选字段。
+
+**上身目标姿态**：仅启用表演标记的普通回复可用，每条回复最多一个。模型在对应句前输出
+`[[cue:pose:1600,4,0,14,4,0,35]]`，后端解析为以下通道，数字顺序与示例一致：
+
+```json
+{
+  "pose": {
+    "durationMs": 1600,
+    "pitch": 4,
+    "yaw": 0,
+    "tilt": 14,
+    "lean": 4,
+    "leftArm": 0,
+    "rightArm": 35
+  }
+}
+```
+
+七个字段均为必填整数。动作总长 1000–2400ms；以当前基础姿态为零位，头部俯仰 ±15°、
+转头 ±25°、歪头 ±20°、躯干侧倾 ±8°，左右上臂各外展 0–55°。前后端分别验证；
+越界整段丢弃，不执行部分参数。不允许根骨平移、窗口位移、自由指定关节或执行代码。
+客户端在前 40% 时间平滑进入，中间 20% 保持，最后 40% 回到当时的基础动作；
+姿态使用 body 调度槽，若同一条同时含 body 和 pose，优先使用 body。沿用回复的分句、过期和取消规则。
 
 ```jsonc
 {
@@ -192,7 +217,7 @@ state   ∈ idle | talking | thinking | working | error | sleeping
   "messageId": "m-7a6b5c4d3e2f", // 可选；关联回答文本
   "source": "reply", // reflex | reply | system | proactive
   "channels": {
-    // 只产出 face / body，其余预留
+    // face / body / pose，其余预留
     "face": { "emotion": "happy", "intensity": 0.75 }, // emotion ∈ §5.6 枚举
     "body": { "actionId": "comfort" }, // actionId ∈ §11 词表
   },
@@ -224,13 +249,14 @@ state   ∈ idle | talking | thinking | working | error | sleeping
 `run.started.source: "proactive"` + `intentId` 与本事件关联；
 ask 的快速操作经 `companion.signal(kind: "intent_response")` 回传。
 
-| 字段           | 类型                          | 说明                                                    |
-| -------------- | ----------------------------- | ------------------------------------------------------- |
-| `intentId`     | `string`                      | 意图 id；后续 proactive `run.started.intentId` 同名关联 |
-| `action`       | `"speak" \| "ask"`            | silent/action_intent 不出事件                           |
-| `kind`         | `SIGNAL_KINDS`                | 触发信号 kind                                           |
-| `quickReplies` | `Array<"later" \| "dismiss">` | ask 的快速操作按钮；空 = 无                             |
-| `expiresAt?`   | `number`                      | 无声过期时刻：过期后前端移除提示，不残留 UI             |
+| 字段           | 类型                          | 说明                                                                    |
+| -------------- | ----------------------------- | ----------------------------------------------------------------------- |
+| `intentId`     | `string`                      | 意图 id；后续 proactive `run.started.intentId` 同名关联                 |
+| `autonomous?`  | `boolean`                     | 仅自主搭话为 true。缺省为 false，专注时保留约定提醒、「稍后」与任务反馈 |
+| `action`       | `"speak" \| "ask"`            | silent/action_intent 不出事件                                           |
+| `kind`         | `SIGNAL_KINDS`                | 触发信号 kind                                                           |
+| `quickReplies` | `Array<"later" \| "dismiss">` | ask 的快速操作按钮；空 = 无                                             |
+| `expiresAt?`   | `number`                      | 无声过期时刻：过期后前端移除提示，不残留 UI                             |
 
 共享夹具 `packages/protocol/testdata/companion-intent.json`；
 proactive 回合序列夹具 `packages/protocol/testdata/sequences/proactive-turn.jsonl`。

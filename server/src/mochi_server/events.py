@@ -253,6 +253,7 @@ SIGNAL_KINDS = (
     "tool_needs_user",
     "idle",
     "focus_session",
+    "focus_guard",
     "commitment_due",
     "context_summary",
     "intent_response",
@@ -291,6 +292,7 @@ class CompanionIntentData(CamelModel):
     """companion.intent 事件负载：通过门控的主动意图（speak/ask）。"""
 
     intent_id: str
+    autonomous: bool = False
     action: str  # INTENT_ACTIONS 之一
     kind: str  # 触发信号 kind
     quick_replies: list[str] = Field(default_factory=list)  # INTENT_QUICK_REPLIES 子集
@@ -461,7 +463,20 @@ class CueEffectChannel(CamelModel):
     id: str
 
 
+class CuePose(CamelModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    duration_ms: int = Field(ge=1000, le=2400)
+    pitch: int = Field(ge=-15, le=15)
+    yaw: int = Field(ge=-25, le=25)
+    tilt: int = Field(ge=-20, le=20)
+    lean: int = Field(ge=-8, le=8)
+    left_arm: int = Field(ge=0, le=55)
+    right_arm: int = Field(ge=0, le=55)
+
+
 class CueChannels(CamelModel):
+    pose: CuePose | None = None
     face: CueFaceChannel | None = None
     body: CueBodyChannel | None = None
     locomotion: CueLocomotionChannel | None = None

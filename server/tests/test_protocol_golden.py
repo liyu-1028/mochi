@@ -235,6 +235,14 @@ def test_character_cue_payload_matches_fixture() -> None:
     assert wire == fixture["event"]["data"]
 
 
+def test_cue_pose_matches_shared_fixture() -> None:
+    fixture = _load_cue_fixture()
+    payload = fixture["event"]["data"]
+    payload["channels"] = {"pose": fixture["pose"]}
+    cue = CharacterCueData.model_validate(payload)
+    assert cue.model_dump(by_alias=True, exclude_none=True) == payload
+
+
 def test_character_cue_enums_match_fixture() -> None:
     """cue 枚举字面量与夹具 expectedEnums 一致。"""
     from mochi_server.events import CUE_INTERRUPT_POLICY_VALUES, CUE_SOURCE_VALUES, CUE_SYNC_VALUES

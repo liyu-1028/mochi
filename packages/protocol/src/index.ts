@@ -110,6 +110,7 @@ export const SIGNAL_KINDS = [
   "tool_needs_user",
   "idle",
   "focus_session",
+  "focus_guard",
   "commitment_due",
   "context_summary",
   "intent_response",
@@ -157,6 +158,7 @@ export interface CompanionSignalData {
 /** companion.intent 事件负载：通过门控的主动意图（speak/ask） */
 export interface CompanionIntentData {
   intentId: string;
+  autonomous?: boolean;
   action: IntentAction;
   /** 触发信号 kind */
   kind: SignalKind;
@@ -375,7 +377,36 @@ export interface CueEffectChannel {
   id: string;
 }
 
+export interface CuePose {
+  durationMs: number;
+  pitch: number;
+  yaw: number;
+  tilt: number;
+  lean: number;
+  leftArm: number;
+  rightArm: number;
+}
+
+const inRange = (value: number, min: number, max: number) =>
+  Number.isInteger(value) && value >= min && value <= max;
+
+export function isCuePose(value: unknown): value is CuePose {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const pose = value as CuePose;
+  return (
+    Object.keys(pose).length === 7 &&
+    inRange(pose.durationMs, 1000, 2400) &&
+    inRange(pose.pitch, -15, 15) &&
+    inRange(pose.yaw, -25, 25) &&
+    inRange(pose.tilt, -20, 20) &&
+    inRange(pose.lean, -8, 8) &&
+    inRange(pose.leftArm, 0, 55) &&
+    inRange(pose.rightArm, 0, 55)
+  );
+}
+
 export interface CueChannels {
+  pose?: CuePose;
   face?: CueFaceChannel;
   body?: CueBodyChannel;
   locomotion?: CueLocomotionChannel;
