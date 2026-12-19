@@ -11,6 +11,8 @@
 
 mod datadir;
 mod diagnostics;
+mod focus;
+mod idle;
 mod runtime;
 mod sidecar;
 
@@ -38,8 +40,13 @@ pub fn run() {
                 .build(),
         )
         .manage(SidecarState::new())
+        .manage(focus::Sampler::default())
         .invoke_handler(tauri::generate_handler![
             runtime::get_sidecar_port,
+            idle::system_idle_ms,
+            focus::sample_focus,
+            focus::focus_platform,
+            focus::foreground_bounds,
             diagnostics::export_diagnostics,
             diagnostics::write_text_file,
             diagnostics::read_text_file,
