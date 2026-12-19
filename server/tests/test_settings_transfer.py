@@ -14,6 +14,7 @@ def client():
 
 
 def test_export_import_roundtrip_preserves_visible_settings(client):
+    client.put("/config/general", json={"naturalIdle": False})
     client.put("/config/general", json={"language": "en", "powerSave": True})
     client.put("/config/voice", json={"ttsEnabled": False, "volume": 0.35, "rate": 1.3})
     client.put("/config/agent", json={"maxReplyChars": 220})
@@ -22,6 +23,8 @@ def test_export_import_roundtrip_preserves_visible_settings(client):
     assert response.status_code == 200
     backup = response.json()
     assert backup["character"]["activeSkin"] == "mochi-vrm"
+    assert backup["general"]["naturalIdle"] is False
+    client.put("/config/general", json={"naturalIdle": True})
     assert backup["voice"]["ttsEnabled"] is False
     assert backup["persona"]["styleCustom"] == "说话温柔简洁"
     assert "model" not in backup and "keyRef" not in response.text
@@ -33,6 +36,7 @@ def test_export_import_roundtrip_preserves_visible_settings(client):
     assert result.status_code == 200
     assert client.get("/config").json()["general"]["language"] == "en"
     assert client.get("/config").json()["general"]["powerSave"] is True
+    assert client.get("/config").json()["general"]["naturalIdle"] is False
     assert client.get("/config/voice").json()["volume"] == 0.35
     assert client.get("/config/agent").json()["maxReplyChars"] == 220
     assert client.get("/config/persona").json()["current"]["styleCustom"] == "说话温柔简洁"

@@ -16,7 +16,7 @@ const backup = {
   format: "mochi-settings",
   version: 1,
   exportedAt: "2026-10-10T00:00:00Z",
-  general: { language: "zh-CN", powerSave: true },
+  general: { language: "zh-CN", powerSave: true, naturalIdle: false },
   character: { activeSkin: "mochi-vrm" },
   voice: { ttsEnabled: false, volume: 0.3 },
   persona: { styleCustom: "温柔" },
@@ -60,6 +60,7 @@ describe("settings files", () => {
     );
     expect(mocks.emit).toHaveBeenCalledWith("mochi:skin-changed", "mochi-vrm");
     expect(mocks.emit).toHaveBeenCalledWith("mochi:power-save-changed", { powerSave: true });
+    expect(mocks.emit).toHaveBeenCalledWith("mochi:natural-idle-changed", { naturalIdle: false });
   });
 
   it("cancelled save and open dialogs neither write nor import", async () => {

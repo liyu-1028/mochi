@@ -293,6 +293,32 @@ def test_update_general_empty_body_keeps_defaults(client):
     assert resp.json()["language"] == "zh-CN"
 
 
+def test_autonomy_permissions_and_bounds_stay_on_device(client):
+    prefs = client.get("/config").json()["general"]["autonomy"]
+    assert prefs["enabled"] and not prefs["roam"] and not prefs["idle"]
+    assert not any(prefs[key] for key in ("fullscreen", "typing", "meeting", "geometry"))
+    prefs.update(left=25, bottom=85, roam=True, fullscreen=True, typing=True, geometry=True)
+    response = client.put("/config/general", json={"autonomy": prefs})
+    assert response.json()["autonomy"] == prefs
+    assert load_config(client.app.state.config_path).general.autonomy.left == 25
+    assert load_config(client.app.state.config_path).general.autonomy.typing
+    assert load_config(client.app.state.config_path).general.autonomy.geometry
+    assert not load_config(client.app.state.config_path).general.autonomy.meeting
+    for invalid in ({"left": -1}, {"right": 25}, {"bottom": 0}, {"idle": "true"}):
+        assert client.put("/config/general", json={"autonomy": prefs | invalid}).status_code == 422
+    assert "autonomy" not in client.get("/config/export").json()["general"]
+    imported = {"general": {"autonomy": {"idle": True}, "language": "en"}}
+    assert client.post("/config/import", json=imported).json()["general"]["autonomy"] == prefs
+
+
+def test_natural_idle_defaults_on_and_persists_independently(client):
+    assert client.get("/config").json()["general"]["naturalIdle"] is True
+    assert client.put("/config/general", json={"naturalIdle": False}).status_code == 200
+    response = client.put("/config/general", json={"powerSave": True})
+    assert response.json()["naturalIdle"] is False
+    assert load_config(client.app.state.config_path).general.natural_idle is False
+
+
 def test_update_general_power_save_persists(client):
     """省电模式（2.6）：PUT 生效 + 原子落盘 + camelCase 回显。"""
     resp = client.put("/config/general", json={"powerSave": True})

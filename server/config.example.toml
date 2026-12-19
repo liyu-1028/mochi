@@ -9,6 +9,20 @@ language = "zh-CN"           # zh-CN | en
 launch_at_startup = false    # 开机自启（功能清单 1.6，默认关闭）
 telemetry = false            # 遥测默认关闭（功能清单 7.7）
 power_save = false           # 省电模式（2.6）：角色钉 15fps + 暂停漂浮动画
+natural_idle = true
+
+[general.autonomy]
+enabled = true
+idle = false
+roam = false
+geometry = false             # macOS 允许移动时根据前台窗口边界避让或停在上沿
+fullscreen = false
+typing = false
+meeting = false
+left = 0
+top = 0
+right = 100
+bottom = 100
 
 [character]
 active_skin = "mochi-vrm"    # 当前角色 id

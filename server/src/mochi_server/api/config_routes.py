@@ -22,6 +22,7 @@ from ..agent.registry import AgentFactory
 from ..config import (
     TRIAL_PROFILE_ID,
     AppConfig,
+    AutonomyConfig,
     Language,
     ModelConnectionConfig,
     ModelProfileConfig,
@@ -91,6 +92,8 @@ class GeneralUpdate(CamelModel):
 
     language: Language | None = None
     power_save: bool | None = None
+    natural_idle: bool | None = None
+    autonomy: AutonomyConfig | None = None
 
 
 class VoiceUpdate(CamelModel):
@@ -152,6 +155,8 @@ class GeneralView(CamelModel):
     launch_at_startup: bool
     telemetry: bool
     power_save: bool
+    natural_idle: bool
+    autonomy: AutonomyConfig
 
 
 def _general_view(config: AppConfig) -> dict:
@@ -450,6 +455,10 @@ async def update_general(body: GeneralUpdate, request: Request) -> dict:
             config.general.language = body.language
         if body.power_save is not None:
             config.general.power_save = body.power_save
+        if body.natural_idle is not None:
+            config.general.natural_idle = body.natural_idle
+        if body.autonomy is not None:
+            config.general.autonomy = body.autonomy
 
     new_config = _apply(registry, _config_path(request), mutate)
     logger.info(
@@ -686,7 +695,9 @@ async def export_settings(request: Request) -> dict:
         version=1,
         exported_at=datetime.now(UTC).isoformat(),
         general=GeneralUpdate(
-            language=config.general.language, power_save=config.general.power_save
+            language=config.general.language,
+            power_save=config.general.power_save,
+            natural_idle=config.general.natural_idle,
         ),
         character=CharacterUpdate(active_skin=config.character.active_skin),
         # 导出红线（§3/§8）：connectionId 不进备份——引擎绑定留本机，Key 永不出库
@@ -710,6 +721,7 @@ async def import_settings(body: SettingsTransfer, request: Request) -> dict:
         for name in ("general", "character", "voice", "agent", "persona")
         if (section := getattr(body, name)) is not None
     }
+    sections.get("general", {}).pop("autonomy", None)
     if not any(sections.values()):
         raise HTTPException(status_code=422, detail="文件未包含可导入的 Mochi 设置")
     skin_id = sections.get("character", {}).get("active_skin")

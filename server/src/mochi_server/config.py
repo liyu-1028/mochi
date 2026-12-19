@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import tomli_w
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +47,36 @@ class ConfigError(ValueError):
     """配置读取/校验/迁移失败。"""
 
 
+class AutonomyConfig(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    enabled: bool = True
+    roam: bool = False
+    idle: bool = False
+    fullscreen: bool = False
+    typing: bool = False
+    meeting: bool = False
+    geometry: bool = False
+    left: int = Field(default=0, ge=0, le=100)
+    top: int = Field(default=0, ge=0, le=100)
+    right: int = Field(default=100, ge=0, le=100)
+    bottom: int = Field(default=100, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def validate_area(self) -> AutonomyConfig:
+        if self.right <= self.left or self.bottom <= self.top:
+            raise ValueError("活动范围必须具有正宽度和高度")
+        return self
+
+
 class GeneralConfig(BaseModel):
     language: Language = "zh-CN"
     launch_at_startup: bool = False
     telemetry: bool = False
     # 省电模式（2.6 性能护栏）：true → 角色渲染钉 15fps + 暂停装饰动画
     power_save: bool = False
+    natural_idle: bool = True
+    autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
 
 
 class PersonaConfig(BaseModel):

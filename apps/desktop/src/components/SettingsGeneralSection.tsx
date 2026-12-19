@@ -10,6 +10,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
 import type { Language } from "../i18n/strings";
 import { useSettings } from "../store/settings";
+import { AutonomySection } from "./AutonomySettings";
 import { exportDiagnostics, exportSettings, importSettings } from "../api/diagnosticsClient";
 
 export function SettingsGeneralSection() {
@@ -18,6 +19,8 @@ export function SettingsGeneralSection() {
   const setLanguage = useSettings((s) => s.setLanguage);
   const powerSave = useSettings((s) => s.powerSave);
   const setPowerSave = useSettings((s) => s.setPowerSave);
+  const naturalIdle = useSettings((s) => s.naturalIdle);
+  const setNaturalIdle = useSettings((s) => s.setNaturalIdle);
   const hydrate = useSettings((s) => s.hydrate);
   const [feedback, setFeedback] = useState<{ key: string; detail?: string } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -75,6 +78,17 @@ export function SettingsGeneralSection() {
         />
         <small className="settings__hint">{t("settings.powerSaveHint")}</small>
       </label>
+      <label className="settings__field settings__field--toggle">
+        <span>{t("settings.naturalIdle")}</span>
+        <input
+          type="checkbox"
+          checked={naturalIdle}
+          onChange={(event) => setNaturalIdle(event.target.checked)}
+          aria-label={t("settings.naturalIdle")}
+        />
+        <small className="settings__hint">{t("settings.naturalIdleHint")}</small>
+      </label>
+      <AutonomySection />
       <div className="settings__field settings__field--actions">
         <button
           disabled={busy}

@@ -5,6 +5,7 @@
  * 响应中永无明文 Key，只有 keyRef + maskedKey。
  */
 import type { Language } from "../i18n/strings";
+import type { AutonomySettings } from "../brain/activityArea";
 import { DEFAULT_SIDECAR_PORT, getRuntimePort } from "./sidecarRuntime";
 
 export type WireProtocol = "openai_chat" | "openai_responses" | "anthropic_messages";
@@ -15,7 +16,11 @@ export interface GeneralSettings {
   launchAtStartup: boolean;
   telemetry: boolean;
   powerSave: boolean;
+  naturalIdle: boolean;
+  autonomy: AutonomySettings;
 }
+
+type GeneralUpdate = Partial<Pick<GeneralSettings, "language" | "powerSave" | "naturalIdle">>;
 
 export interface ProviderPreset {
   id: string;
@@ -138,7 +143,7 @@ export interface SettingsExport {
   format?: "mochi-settings";
   version?: 1;
   exportedAt: string;
-  general?: { language?: Language; powerSave?: boolean };
+  general?: GeneralUpdate;
   character?: CharacterSettings;
   voice?: Partial<VoiceSettings>;
   agent?: Pick<AgentSettings, "maxReplyChars">;
@@ -200,7 +205,9 @@ export const configApi = {
   }> => request("/config"),
 
   /** 部分更新 [general]（界面语言/省电模式），返回更新后的 general。 */
-  updateGeneral: (body: { language?: Language; powerSave?: boolean }): Promise<GeneralSettings> =>
+  updateGeneral: (
+    body: GeneralUpdate & { autonomy?: AutonomySettings },
+  ): Promise<GeneralSettings> =>
     request("/config/general", { method: "PUT", body: JSON.stringify(body) }),
 
   listModelPresets: (): Promise<ProviderPreset[]> => request("/config/model-presets"),

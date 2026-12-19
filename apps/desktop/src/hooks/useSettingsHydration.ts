@@ -12,7 +12,13 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { Language } from "../i18n/strings";
-import { EVENT_LANGUAGE_CHANGED, EVENT_POWER_SAVE_CHANGED } from "../panelWindow";
+import { validSettings, type AutonomySettings } from "../brain/activityArea";
+import {
+  EVENT_LANGUAGE_CHANGED,
+  EVENT_AUTONOMY_CHANGED,
+  EVENT_NATURAL_IDLE_CHANGED,
+  EVENT_POWER_SAVE_CHANGED,
+} from "../panelWindow";
 import { useSettings } from "../store/settings";
 
 export function useSettingsHydration(): void {
@@ -34,15 +40,24 @@ export function useSettingsHydration(): void {
 
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
+    const unlistenAutonomy = listen<AutonomySettings>(EVENT_AUTONOMY_CHANGED, (event) => {
+      if (validSettings(event.payload)) useSettings.setState({ autonomy: event.payload });
+    });
     const unlistenLang = listen<{ language: Language }>(EVENT_LANGUAGE_CHANGED, (e) => {
       useSettings.getState().applyRemoteLanguage(e.payload.language);
     });
     const unlistenPower = listen<{ powerSave: boolean }>(EVENT_POWER_SAVE_CHANGED, (e) => {
       useSettings.getState().applyRemotePowerSave(e.payload.powerSave);
     });
+    const unlistenIdle = listen<{ naturalIdle: boolean }>(EVENT_NATURAL_IDLE_CHANGED, (event) => {
+      const { naturalIdle } = event.payload;
+      if (typeof naturalIdle === "boolean") useSettings.setState({ naturalIdle });
+    });
     return () => {
       unlistenLang.then((fn) => fn());
+      unlistenAutonomy.then((fn) => fn());
       unlistenPower.then((fn) => fn());
+      unlistenIdle.then((fn) => fn());
     };
   }, []);
 }

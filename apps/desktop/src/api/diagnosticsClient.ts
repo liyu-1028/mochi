@@ -14,6 +14,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import {
   EVENT_LANGUAGE_CHANGED,
+  EVENT_NATURAL_IDLE_CHANGED,
   EVENT_POWER_SAVE_CHANGED,
   EVENT_SKIN_CHANGED,
 } from "../panelWindow";
@@ -91,6 +92,7 @@ export async function importSettings(file?: File): Promise<boolean | null> {
     await Promise.allSettled([
       emit(EVENT_LANGUAGE_CHANGED, { language: applied.general.language }),
       emit(EVENT_POWER_SAVE_CHANGED, { powerSave: applied.general.powerSave }),
+      emit(EVENT_NATURAL_IDLE_CHANGED, { naturalIdle: applied.general.naturalIdle }),
       emit(EVENT_SKIN_CHANGED, applied.character.activeSkin),
     ]);
   }
