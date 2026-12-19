@@ -27,6 +27,7 @@ DEFAULT_SILENCE_WINDOW_MS = 5 * 60 * 1000  # 用户刚发消息后的静默窗
 DEFAULT_TOPIC_COOLDOWN_MS = 30 * 60 * 1000  # 同主题冷却
 DEFAULT_DISMISS_COOLDOWN_MS = 24 * 60 * 60 * 1000  # 「不用提醒」后的主题冷却
 DEFAULT_SNOOZE_MS = 10 * 60 * 1000  # 「稍后」
+AUTONOMOUS_INTERVAL_MS = 25 * 60_000
 DEFAULT_HOURLY_BUDGET = 2
 DEFAULT_DAILY_BUDGET = 6
 DEFAULT_ASK_EXPIRES_MS = 10 * 60 * 1000  # ask_intent 无声过期
@@ -77,17 +78,23 @@ class PendingIntent:
 
 
 @dataclass(slots=True)
+class SpeechBudget:
+    fired: list[int] = field(default_factory=list)
+    last_autonomous_ms: int | None = None
+    ignored_autonomous: int = 0
+
+
+@dataclass(slots=True)
 class AttentionState:
     """引擎运行时状态（进程内，不持久化）。"""
 
     last_user_message_ms: int | None = None
     run_active: bool = False
     user_typing: bool = False
+    focus_guard: bool = False
     topic_last_fired: dict[str, int] = field(default_factory=dict)
     topic_dismissed_at: dict[str, int] = field(default_factory=dict)
     topic_unresponded: dict[str, int] = field(default_factory=dict)
-    fired_hourly: list[int] = field(default_factory=list)  # speak/ask 放行时刻
-    fired_daily: list[int] = field(default_factory=list)
     consecutive_failures: dict[str, int] = field(default_factory=dict)  # 工具失败合并
 
 
@@ -120,11 +127,13 @@ class AttentionEngine:
         *,
         clock: Callable[[], int] | None = None,
         intent_id_gen: Callable[[], str] | None = None,
+        budget: SpeechBudget | None = None,
     ) -> None:
         self._settings = settings or AttentionSettings()
         self._clock = clock or (lambda: _fallback_now())
         self._intent_id_gen = intent_id_gen or (lambda: f"intent-{uuid.uuid4().hex[:12]}")
         self._state = AttentionState()
+        self._budget = budget or SpeechBudget()
         self._pending: list[PendingIntent] = []
         # 已交付（门控放行、展示中）的意图：快速操作回传按 intentId 解析，
         # 不只查挂起队列——放行即展示的 ask 不经过 pending
@@ -136,7 +145,11 @@ class AttentionEngine:
     def notify_user_message(self) -> None:
         """用户发来消息：刷新静默窗 + 取消未展示的低优先级意图（验收项）。"""
         self._state.last_user_message_ms = self._clock()
-        self.cancel_pending("user_message")
+        self._pending = [
+            pending
+            for pending in self._pending
+            if pending.intent.requested or pending.intent.signal.kind == "commitment_due"
+        ]
 
     def notify_user_typing(self, typing: bool) -> None:
         self._state.user_typing = typing
@@ -162,10 +175,23 @@ class AttentionEngine:
         if signal.expires_at is not None and signal.expires_at <= now:
             logger.info("信号已过期，丢弃：%s kind=%s", signal.signal_id, signal.kind)
             return []
+        if signal.kind == "focus_guard":
+            active = signal.payload.get("active")
+            if isinstance(active, bool):
+                self._state.focus_guard = active
+                if active:
+                    self._pending = [
+                        pending
+                        for pending in self._pending
+                        if not self.is_autonomous(pending.intent)
+                    ]
+            return []
         intent = self._classify(signal)
         if intent.kind == "silent":
             return []
         if intent.kind == "action_intent":
+            if self._state.focus_guard:
+                return []
             # 动作意图＝本地表演（等价反射），只受勿扰约束，不走开口门控
             if self._settings.quiet_hours is not None and _quiet_hours_match(
                 now, self._settings.quiet_hours
@@ -174,6 +200,8 @@ class AttentionEngine:
             return self._deliver(intent)
         decision = self.gate(intent, exempt_silence_window=self._is_run_scoped(intent))
         if not decision.allowed:
+            if decision.reason == "user_typing" and self.is_autonomous(intent):
+                return []
             if decision.reason in _RETRYABLE_REASONS:
                 # 到得太早（run 进行中/静默窗/勿扰/输入中）：挂起等自然停顿点
                 self._park(intent, now, retry=True, reason=decision.reason)
@@ -230,7 +258,9 @@ class AttentionEngine:
                 ready.extend(self._deliver(pending.intent))
             else:
                 # 到期但门控不再通过（如勿扰开始）：视情况回挂或放弃
-                if decision.reason in ("topic_cooldown", "topic_dismissed", "budget"):
+                if decision.reason not in _RETRYABLE_REASONS or (
+                    decision.reason == "user_typing" and self.is_autonomous(pending.intent)
+                ):
                     continue  # 放弃（无声过期）
                 keep.append(pending)  # 勿扰/静默窗/忙碌：继续等
         self._pending = keep
@@ -238,6 +268,8 @@ class AttentionEngine:
 
     def _deliver(self, intent: Intent) -> list[Intent]:
         """登记已交付意图（供快速操作回传解析）并交付上层。"""
+        if intent.kind == "ask_intent":
+            intent.expires_at = self._clock() + self._settings.ask_expires_ms
         self._record_fired(intent)
         self._delivered[intent.intent_id] = intent
         if len(self._delivered) > 50:  # 容量兜底：只保留最近 50 个
@@ -269,29 +301,21 @@ class AttentionEngine:
                 target = pending
                 break
         intent = target.intent if target is not None else self._delivered.get(intent_id)
-        key = intent.dedupe_key if intent else None
+        if intent is None:
+            return None
+        if self.is_autonomous(intent):
+            self._budget.ignored_autonomous = 0
+        key = intent.dedupe_key
         if decision == "later":
+            intent.requested = True
             if key:
                 self._state.topic_last_fired[key] = now
             if target is not None:
                 self._pending.remove(target)
-                self._pending.append(
-                    PendingIntent(
-                        intent,
-                        now + self._settings.snooze_ms,
-                        exempt_topic_cooldown=True,
-                    )
-                )
-            else:
-                # 已交付意图的「稍后」：登记为 snooze 重挂（豁免主题冷却）
-                self._delivered.pop(intent_id, None)
-                self._pending.append(
-                    PendingIntent(
-                        intent,
-                        now + self._settings.snooze_ms,
-                        exempt_topic_cooldown=True,
-                    )
-                )
+            self._delivered.pop(intent_id, None)
+            self._pending.append(
+                PendingIntent(intent, now + self._settings.snooze_ms, exempt_topic_cooldown=True)
+            )
             return None
         if decision == "dismiss":
             if target is not None:
@@ -407,6 +431,8 @@ class AttentionEngine:
     ) -> GateDecision:
         now = self._clock()
         s = self._settings
+        if self._state.focus_guard and self.is_autonomous(intent):
+            return GateDecision.suppress("focus_guard")
         # 1. 勿扰/安静时段（持久化 config；speak/ask/action 全部抑制）
         if s.quiet_hours is not None and _quiet_hours_match(now, s.quiet_hours):
             return GateDecision.suppress("quiet_hours")
@@ -436,33 +462,53 @@ class AttentionEngine:
                     return GateDecision.suppress("unresponded_decay")
         # 7. 小时/每日预算（仅真正开口的 speak/ask 计入）
         if intent.kind in ("speak_intent", "ask_intent"):
+            last_autonomous = self._budget.last_autonomous_ms
+            if self.is_autonomous(intent) and last_autonomous is not None:
+                multiplier = 2 if self._budget.ignored_autonomous >= 2 else 1
+                if now - last_autonomous < AUTONOMOUS_INTERVAL_MS * multiplier:
+                    return GateDecision.suppress("autonomous_interval")
             window_start = now - 3_600_000
-            if sum(t > window_start for t in self._state.fired_hourly) >= s.hourly_budget:
+            if sum(t > window_start for t in self._budget.fired) >= s.hourly_budget:
                 return GateDecision.suppress("budget_hourly")
             day_start = now - 86_400_000
-            if sum(t > day_start for t in self._state.fired_daily) >= s.daily_budget:
+            if sum(t > day_start for t in self._budget.fired) >= s.daily_budget:
                 return GateDecision.suppress("budget_daily")
         return GateDecision.allow()
 
     def _is_run_scoped(self, intent: Intent) -> bool:
         return intent.signal.kind in self._RUN_SCOPED_KINDS
 
+    def is_autonomous(self, intent: Intent) -> bool:
+        return (
+            intent.kind in ("speak_intent", "ask_intent")
+            and not intent.requested
+            and not self._is_run_scoped(intent)
+            and intent.signal.kind != "commitment_due"
+        )
+
     def _record_fired(self, intent: Intent) -> None:
         now = self._clock()
+        if self.is_autonomous(intent):
+            self._budget.last_autonomous_ms = now
         if intent.dedupe_key:
             self._state.topic_last_fired[intent.dedupe_key] = now
         if intent.kind in ("speak_intent", "ask_intent"):
-            self._state.fired_hourly.append(now)
-            self._state.fired_daily.append(now)
+            self._budget.fired = [stamp for stamp in self._budget.fired if stamp > now - 86_400_000]
+            self._budget.fired.append(now)
 
     # ------------------------------------------------------------------
     # 未回应衰减记账（上层在 ask 展示后调用；用户回应走 notify_intent_answered）
     # ------------------------------------------------------------------
-    def notify_ask_expired_unanswered(self, dedupe_key: str | None) -> None:
+    def notify_ask_expired_unanswered(
+        self, dedupe_key: str | None, *, intent_id: str | None = None
+    ) -> None:
         """ask 无声过期未被回应：计数 +1；达 UNRESPONDED_DISMISS_AT 视同 dismiss。
 
         上层同时调用 forget_delivered(intent_id) 清理登记。
         """
+        intent = self._delivered.get(intent_id) if intent_id else None
+        if intent is not None and self.is_autonomous(intent):
+            self._budget.ignored_autonomous += 1
         if not dedupe_key:
             return
         count = self._state.topic_unresponded.get(dedupe_key, 0) + 1

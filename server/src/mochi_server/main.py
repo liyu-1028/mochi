@@ -43,7 +43,7 @@ from .api import (
 from .api.security import ALLOWED_CORS_ORIGINS, SensitiveDataFilter, localhost_only
 from .api.update_routes import ReleaseChecker
 from .attention.bridge import CompanionCoordinator, start_pump_loop
-from .attention.engine import AttentionEngine, settings_from_config
+from .attention.engine import AttentionEngine, SpeechBudget, settings_from_config
 from .config import AppConfig, load_config, save_config
 from .events import (
     EVENT_TYPES,
@@ -276,6 +276,8 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__, "protocol": PROTOCOL_VERSION}
 
+    speech_budget = SpeechBudget()
+
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         await ws.accept()
@@ -300,7 +302,9 @@ def create_app(
         pump_task: asyncio.Task[None] | None = None
         resolved_cfg = _resolve_app_config(app)
         if resolved_cfg is not None and resolved_cfg.agent.attention == "auto":
-            engine = AttentionEngine(settings_from_config(resolved_cfg.attention))
+            engine = AttentionEngine(
+                settings_from_config(resolved_cfg.attention), budget=speech_budget
+            )
             coordinator = CompanionCoordinator(
                 engine,
                 manager,

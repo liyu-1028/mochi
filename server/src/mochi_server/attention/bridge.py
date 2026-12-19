@@ -158,12 +158,16 @@ class CompanionCoordinator:
 
     def notify_user_message(self) -> None:
         self._engine.notify_user_message()
+        if self._asks:
+            intent_id = next(reversed(self._asks))
+            self._engine.handle_intent_response(intent_id, "now")
+            self._asks.pop(intent_id, None)
 
     async def on_run_finished(self, reason: str) -> None:
         """proactive run 收口：cancelled/error 视为未回应（ask 衰减记账）。"""
         if reason in ("cancelled", "interrupted"):
             for intent_id, (key, _exp) in list(self._asks.items()):
-                self._engine.notify_ask_expired_unanswered(key)
+                self._engine.notify_ask_expired_unanswered(key, intent_id=intent_id)
                 self._engine.forget_delivered(intent_id)
                 self._asks.pop(intent_id, None)
 
@@ -190,6 +194,7 @@ class CompanionCoordinator:
                     EVENT_TYPES["companion.intent"],
                     CompanionIntentData(
                         intent_id=intent.intent_id,
+                        autonomous=self._engine.is_autonomous(intent),
                         action=intent.action,
                         kind=intent.signal.kind,
                         quick_replies=list(intent.quick_replies),
@@ -269,7 +274,7 @@ class CompanionCoordinator:
             if now < expires:
                 continue
             self._asks.pop(intent_id, None)
-            self._engine.notify_ask_expired_unanswered(key)
+            self._engine.notify_ask_expired_unanswered(key, intent_id=intent_id)
             self._engine.forget_delivered(intent_id)
             if self._store is not None:
                 with contextlib.suppress(Exception):

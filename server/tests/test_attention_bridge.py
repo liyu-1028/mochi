@@ -65,6 +65,29 @@ async def _drain(manager: RunManager) -> None:
 # ---------------------------------------------------------------------------
 class TestCoordinatorFlow:
     @pytest.mark.asyncio
+    async def test_focus_guard_cancels_parked_suggestions_and_blocks_new_ones(self) -> None:
+        sender = FakeSender()
+        manager = RunManager(_agent(), sender)
+        clock = [1_000]
+        engine = AttentionEngine(AttentionSettings(), clock=lambda: clock[0])
+        coordinator = CompanionCoordinator(engine, manager, sender)
+        focus = _signal("focus_session", activeMs=60 * 60_000)
+        await coordinator.handle_signal(focus.model_copy(update={"not_before": clock[0] + 500}))
+        await coordinator.handle_signal(_signal("focus_guard", active=True))
+        await coordinator.handle_signal(_signal("focus_guard", active="false"))
+        await coordinator.handle_signal(focus)
+        await coordinator.handle_signal(_signal("tool_finished", durationMs=90_000))
+        assert sender.frames == []
+        await coordinator.handle_signal(_signal("focus_guard", active=False))
+        clock[0] += 60_000
+        await coordinator.pump()
+        assert sender.frames == []
+        await coordinator.handle_signal(focus)
+        await _drain(manager)
+        assert sum(frame["type"] == "companion.intent" for frame in sender.frames) == 1
+        assert sender.frames[0]["data"]["autonomous"] is True
+
+    @pytest.mark.asyncio
     async def test_tool_failed_ask_end_to_end(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         """同类失败 2 次 → ask → companion.intent + proactive run（source=proactive）。"""
         store = SessionStore(db_path=tmp_path / "s.db")

@@ -12,6 +12,7 @@ from mochi_server.attention.engine import (
     UNRESPONDED_SUPPRESS_AT,
     AttentionEngine,
     AttentionSettings,
+    SpeechBudget,
     _quiet_hours_match,
 )
 from mochi_server.attention.intents import Signal
@@ -311,6 +312,77 @@ class TestPending:
 # 预算记账边界：silent 不计入 speak/ask 预算
 # ---------------------------------------------------------------------------
 class TestBudgetAccounting:
+    def test_guard_allows_requested_snooze_and_scheduled_reminder(self) -> None:
+        engine, clock = make_engine(hourly_budget=5)
+        focus = sig("focus_session", payload={"activeMs": HOUR})
+        first = engine.submit(focus)[0]
+        engine.handle_intent_response(first.intent_id, "later")
+        engine.submit(sig("focus_guard", payload={"active": True}))
+        clock.advance(engine.settings.snooze_ms)
+        assert engine.ready_intents()[0].requested
+        assert engine.submit(sig("commitment_due", dedupe_key="meeting"))
+        clock.advance(HOUR)
+        assert not engine.submit(focus)
+
+    def test_autonomous_interval_across_topics_and_reconnects(self) -> None:
+        clock = FakeClock()
+        budget = SpeechBudget()
+        settings = AttentionSettings(hourly_budget=10)
+        engine = AttentionEngine(settings, clock=clock, budget=budget)
+        focus = sig("focus_session", payload={"activeMs": HOUR})
+        first = engine.submit(focus)[0]
+        engine.notify_ask_expired_unanswered(None, intent_id=first.intent_id)
+        engine = AttentionEngine(settings, clock=clock, budget=budget)
+        clock.advance(25 * 60_000 - 1)
+        assert not engine.submit(focus)
+        assert engine.submit(sig("commitment_due", dedupe_key="meeting"))
+        clock.advance(1)
+        other = sig("focus_session", payload={"activeMs": HOUR}, dedupe_key="other")
+        second = engine.submit(other)[0]
+        engine.notify_ask_expired_unanswered("other", intent_id=second.intent_id)
+        clock.advance(50 * 60_000 - 1)
+        assert not engine.submit(focus)
+        clock.advance(1)
+        third = engine.submit(focus)[0]
+        engine.handle_intent_response(third.intent_id, "dismiss")
+        clock.advance(25 * 60_000)
+        assert engine.submit(focus)
+
+    def test_snoozed_focus_gets_a_fresh_deadline_and_no_autonomous_delay(self) -> None:
+        engine, clock = make_engine()
+        focus = sig("focus_session", payload={"activeMs": HOUR})
+        first = engine.submit(focus)[0]
+        engine.handle_intent_response(first.intent_id, "later")
+        engine.notify_user_message()
+        clock.advance(engine.settings.snooze_ms)
+        reminder = engine.ready_intents()[0]
+        assert reminder.expires_at == clock.now + engine.settings.ask_expires_ms
+        assert reminder.requested
+
+    def test_typical_message_keeps_scheduled_commitment(self) -> None:
+        engine, clock = make_engine()
+        engine.submit(sig("commitment_due", not_before=clock.now + HOUR))
+        engine.notify_user_message()
+        clock.advance(HOUR)
+        assert engine.ready_intents()[0].signal.kind == "commitment_due"
+
+    def test_no_deferred_focus_prompt_after_typing_or_duplicate_delivery(self) -> None:
+        engine, clock = make_engine()
+        focus = sig("focus_session", payload={"activeMs": HOUR})
+        engine.notify_user_typing(True)
+        assert not engine.submit(focus)
+        engine.notify_user_typing(False)
+        clock.advance(60_000)
+        assert not engine.ready_intents()
+        engine.notify_run_active(True)
+        engine.submit(focus)
+        engine.submit(focus)
+        engine.notify_run_active(False)
+        clock.advance(60_000)
+        assert len(engine.ready_intents()) == 1
+        clock.advance(26 * 60_000)
+        assert not engine.ready_intents()
+
     def test_silent_does_not_consume_budget(self) -> None:
         engine, _ = make_engine()
         for _ in range(10):

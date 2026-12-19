@@ -40,6 +40,7 @@ class Intent:
     intent_id: str
     kind: IntentKind
     signal: Signal
+    requested: bool = False
     action: IntentAction | None = None  # speak/ask 时必填
     action_id: str | None = None  # action_intent 时必填（白名单语义动作 id）
     dedupe_key: str | None = None  # 同主题冷却键（继承信号）
