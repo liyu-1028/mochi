@@ -1,21 +1,18 @@
 /**
  * VRM 渲染驱动（ADR-0011 D2/D3）：Three.js + @pixiv/three-vrm。
  *
- * 四层合成（单 AnimationMixer）：
- * - L0 姿态基底：静态自然站姿，或用户导入的待机 VRMA；
- * - L2 表演：导入的 VRMA 动作，crossfade 进出（约 0.2s）后回落 L0；
- * - L3 颜值：expressionManager（情绪基调 + face 覆写 + 程序化眨眼）+ lookAt
- *   视线 + 口型（aa），独立于骨骼层叠加。
- *
  * 待机资产经 normalized 骨架重定向；换模型/调动作前仍需验证姿态和取景。
  */
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils, VRMHumanBoneName, type VRM } from "@pixiv/three-vrm";
-import type { CharacterState, Emotion } from "@mochi/protocol";
+import { isCuePose, type CharacterState, type CuePose, type Emotion } from "@mochi/protocol";
+import { createUpperBody, type PostureAngles } from "./upperBody";
+import { classifyTouch, type TouchZone } from "../reflexRules";
 import { createVrmWorld, type VrmViewOptions } from "./world";
 import { loadMotionTracks, type VrmTracks } from "./motionLoader";
 import type { VrmMotionDef } from "./motions";
+import { ProceduralLifeController } from "./proceduralLife";
 
 /** 逻辑像素/米：布局倒置的桥（computeCharacterLayout 吃逻辑像素尺寸） */
 export const PIXELS_PER_METER = 900;
@@ -39,12 +36,7 @@ const FACE_REFLEX_PRESET: Record<string, { preset: string; weight: number }> = {
   worried: { preset: "sad", weight: 0.35 },
 };
 
-export interface PostureAngles {
-  bodyZ: number;
-  headZ: number;
-  bodyY: number;
-  headY: number;
-}
+export type { PostureAngles } from "./upperBody";
 
 export interface VrmDriver {
   readonly kind: "vrm";
@@ -52,14 +44,17 @@ export interface VrmDriver {
   applyState(state: CharacterState, emotion: Emotion | null): void;
   /** 播放 one-shot 动作（L2）：内部含资产加载，异步完成前保持当前姿态 */
   playAction(def: VrmMotionDef, tracks?: VrmTracks): void;
+  playPose(pose: CuePose): boolean;
   /** face 通道覆写：情绪名或反射名；null = 回落状态基调 */
   setFaceOverride(face: string | null): void;
   setMouthOpen(open: number): void;
   setGaze(nx: number, ny: number): void;
   setPosture(partial: Partial<PostureAngles>): void;
   /** 命中分区（视口坐标 → Raycaster → Head/Body） */
-  hitTestAt(clientX: number, clientY: number): string[];
+  hitTestAt(clientX: number, clientY: number): TouchZone[];
   setFps(fps: number): void;
+  setNaturalIdle(enabled: boolean): void;
+  setDozing(dozing: boolean): void;
   /** 停止当前表演动作（idle_neutral 语义：crossfade 回 L0 基底） */
   stopAction(): void;
   /** 触发一次 springbone 复位（位移/seek 后，防姿态抽搐） */
@@ -186,7 +181,7 @@ function makeRestClip(vrm: VRM): THREE.AnimationClip {
 export async function loadVrmStage(
   host: HTMLElement,
   url: string,
-  options: VrmViewOptions = {},
+  options: VrmViewOptions & { onFrame?: (canvas: HTMLCanvasElement) => void } = {},
 ): Promise<VrmStage> {
   const world = createVrmWorld(host, options);
   const loader = new GLTFLoader();
@@ -208,6 +203,8 @@ export async function loadVrmStage(
   });
 
   const mixer = new THREE.AnimationMixer(vrm.scene);
+  const upperBody = createUpperBody(vrm.humanoid);
+  const retiring = new Map<THREE.AnimationAction, number>();
   const restClip = makeRestClip(vrm);
   let stanceClip = restClip;
   let stanceAction = mixer.clipAction(stanceClip);
@@ -233,8 +230,11 @@ export async function loadVrmStage(
   let emotionBase: Emotion | null = null;
   let faceOverride: string | null = null;
   let mouthOpen = 0;
-  let blinkPhase = Math.random() * 3; // 眨眼节律（s）
-  let eyesForcedClosed = false;
+  const life = new ProceduralLifeController();
+  let naturalIdle = options.view !== "preview";
+  let dozing = false;
+  let drowsiness = 0;
+  let currentState: CharacterState = "idle";
   let performing: { action: THREE.AnimationAction; def: VrmMotionDef } | null = null;
   let posture: PostureAngles = { bodyZ: 0, headZ: 0, bodyY: 0, headY: 0 };
   let running = true;
@@ -243,13 +243,14 @@ export async function loadVrmStage(
   let actionRequest = 0;
 
   const gazeTarget = new THREE.Object3D();
-  gazeTarget.position.set(0, 1.3, 3);
+  const gazeBase = new THREE.Vector3(0, 1.3, 3);
+  gazeTarget.position.copy(gazeBase);
   if (vrm.lookAt) vrm.lookAt.target = gazeTarget;
   world.scene.add(gazeTarget);
 
   const em = vrm.expressionManager ?? null;
-  let appliedPreset: string | null = null;
-  const applyEmotionWeight = () => {
+  const weights = new Map<string, number>();
+  const applyEmotionWeight = (delta: number) => {
     if (!em) return;
     const source = faceOverride ?? emotionBase;
     const motionExpression = faceOverride === null ? performing?.def.expression : null;
@@ -258,16 +259,26 @@ export async function loadVrmStage(
       : source
         ? (EMOTION_PRESET[source as Emotion] ?? FACE_REFLEX_PRESET[source])
         : null;
-    const preset = mapping?.preset || null;
-    if (appliedPreset && appliedPreset !== preset) em.setValue(appliedPreset, 0);
-    appliedPreset = preset;
-    if (preset && mapping) em.setValue(preset, mapping.weight);
+    if (mapping?.preset && !weights.has(mapping.preset)) weights.set(mapping.preset, 0);
+    for (const [preset, previous] of weights) {
+      const target = mapping?.preset === preset ? mapping.weight : 0;
+      const weight = THREE.MathUtils.lerp(previous, target, Math.min(1, delta / 0.1));
+      if (Math.abs(target - weight) < 0.001) {
+        if (!target) weights.delete(preset);
+        else weights.set(preset, target);
+        em.setValue(preset, target);
+      } else {
+        weights.set(preset, weight);
+        em.setValue(preset, weight);
+      }
+    }
   };
 
   const stopPerformance = (cancelPending = true) => {
     if (cancelPending) actionRequest += 1;
     if (!performing) return;
     performing.action.fadeOut(FADE_MS / 1000);
+    retiring.set(performing.action, mixer.time + FADE_MS / 1000);
     performing = null;
     if (stanceAction) {
       stanceAction.enabled = true;
@@ -276,6 +287,7 @@ export async function loadVrmStage(
   };
 
   const startAction = (def: VrmMotionDef, clip: THREE.AnimationClip) => {
+    upperBody.play(null);
     stopPerformance();
     // 补齐没有 authored 轨道的基底骨骼，再整体交叉淡化；否则 stance 与表演
     // 同时满权重会把旋转平均，或者关掉 stance 后未动的手臂突然回到 T-pose。
@@ -303,68 +315,56 @@ export async function loadVrmStage(
   // ------------------------------------------------------------------
   let lastTime = performance.now();
   let accumulator = 0;
+  let sinceRenderMs = 0;
   const raycaster = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
+  const headBone = vrm.humanoid.getNormalizedBoneNode("head");
+  const localHit = new THREE.Vector3();
+  let gazeX = 0;
+  let gazeY = 0;
 
   world.renderer.setAnimationLoop((now: number) => {
     const deltaMs = Math.min(Math.max(now - lastTime, 0), 100);
     lastTime = now;
     if (!running || document.hidden) return;
     accumulator += deltaMs;
+    sinceRenderMs += deltaMs;
     const budget = 1000 / fpsCap;
-    if (accumulator < budget) return;
-    const delta = accumulator / 1000;
-    accumulator = 0;
+    if (accumulator + 0.5 < budget) return;
+    accumulator = accumulator >= 2 * budget ? 0 : Math.max(0, accumulator - budget);
+    const delta = sinceRenderMs / 1000;
+    sinceRenderMs = 0;
 
+    upperBody.restore();
     mixer.update(delta);
-
-    // L0 姿态附加层（locomotion 倚靠姿态，度 → rad）：mixer 之后叠加
-    if (posture.bodyZ || posture.headZ || posture.bodyY || posture.headY) {
-      const deg = Math.PI / 180;
-      const apply = (
-        bone: Parameters<VRM["humanoid"]["getNormalizedBoneNode"]>[0],
-        z: number,
-        y: number,
-      ) => {
-        const node = vrm.humanoid.getNormalizedBoneNode(bone);
-        if (!node) return;
-        if (z)
-          node.quaternion.multiply(
-            new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), z * deg),
-          );
-        if (y)
-          node.quaternion.multiply(
-            new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), y * deg),
-          );
-      };
-      apply("spine", posture.bodyZ, posture.bodyY);
-      apply("head", posture.headZ, posture.headY);
+    for (const [action, end] of retiring) {
+      if (mixer.time < end) continue;
+      action.stop();
+      mixer.uncacheAction(action.getClip());
+      retiring.delete(action);
     }
-
-    // L3：眨眼节律（2.4–4.8s 一次，0.14s 合眼）+ 口型 + 情绪基调
-    blinkPhase += delta;
-    const cycle = 3.6;
-    const t = blinkPhase % cycle;
-    if (em && !eyesForcedClosed) {
-      const blinkWindow = 0.14;
-      const blinkStart = cycle - 0.9;
-      em.setValue(
-        "blink",
-        t > blinkStart && t < blinkStart + blinkWindow
-          ? Math.sin(((t - blinkStart) / blinkWindow) * Math.PI)
-          : 0,
-      );
-    } else if (em && eyesForcedClosed) {
-      em.setValue("blink", 1);
-    }
+    const idle = currentState === "idle" && !performing;
+    life.step(delta, naturalIdle, !idle ? 0 : stanceClip === restClip ? 1 : 0.25);
+    const sleepy = idle && dozing;
+    drowsiness = THREE.MathUtils.damp(drowsiness, sleepy ? 1 : 0, sleepy ? 3 : 14, delta);
+    if (!sleepy && drowsiness < 0.001) drowsiness = 0;
+    const follow =
+      !performing && !sleepy && (currentState === "idle" || currentState === "talking");
+    upperBody.apply(delta, life, posture, gazeX, gazeY, follow);
+    gazeTarget.position.copy(gazeBase);
+    gazeTarget.position.x += life.gazeX;
+    gazeTarget.position.y += life.gazeY;
     if (em) {
+      applyEmotionWeight(delta);
+      const blink = (weights.get("happy") ?? 0) > 0.1 ? 0 : life.blink;
+      em.setValue("blink", currentState === "sleeping" ? 1 : Math.max(blink, drowsiness));
       em.setValue("aa", Math.min(1, Math.max(0, mouthOpen)));
-      applyEmotionWeight();
     }
 
     vrm.update(delta);
     world.updateView();
     world.renderer.render(world.scene, world.camera);
+    if (import.meta.env.DEV) options.onFrame?.(world.renderer.domElement);
   });
 
   const driver: VrmDriver = {
@@ -372,8 +372,17 @@ export async function loadVrmStage(
 
     applyState(state, emotion) {
       emotionBase = emotion;
-      eyesForcedClosed = state === "sleeping";
+      currentState = state;
+      if (state !== "idle" && state !== "talking") upperBody.play(null);
       if (state !== "idle") stopPerformance();
+    },
+
+    playPose(pose) {
+      if (disposed || !isCuePose(pose) || currentState === "sleeping" || currentState === "error")
+        return false;
+      stopPerformance();
+      upperBody.play(pose);
+      return true;
     },
 
     playAction(def, tracks) {
@@ -406,8 +415,10 @@ export async function loadVrmStage(
     },
 
     setGaze(nx, ny) {
+      gazeX = nx;
+      gazeY = ny;
       // 归一化 [-1,1] → 头前 2m 平面目标；y 以头部基准高度为中心
-      gazeTarget.position.set(nx * 2.2, 1.25 + ny * 1.4, 2.5);
+      gazeBase.set(nx * 2.2, 1.25 + ny * 1.4, 2.5);
     },
 
     setPosture(partial) {
@@ -426,39 +437,44 @@ export async function loadVrmStage(
       const hits = raycaster.intersectObject(vrm.scene, true);
       const hit = hits.find((h) => h.object instanceof THREE.Mesh);
       if (!hit) return [];
-      // 头/身分区：VRM1 firstPerson 标注（头部网格 firstPersonOnly/auto）
-      const annotations = vrm.firstPerson?.meshAnnotations ?? [];
-      const hitMesh = hit.object;
-      const isHead = annotations.some(
-        (a) =>
-          (a.type === "firstPersonOnly" || a.type === "auto") &&
-          a.meshes.some((m) => m === hitMesh || m.uuid === hitMesh.uuid),
-      );
-      if (isHead) return ["Head"];
-      return ["Body"];
+      if (!headBone || size.y <= 0) return ["Body"];
+      headBone.worldToLocal(localHit.copy(hit.point)).divideScalar(size.y);
+      return [classifyTouch(localHit.x, localHit.y)];
     },
 
     setFps(fps) {
       fpsCap = fps;
     },
 
+    setNaturalIdle(enabled) {
+      naturalIdle = enabled;
+    },
+
+    setDozing(next) {
+      dozing = next;
+    },
+
     stopAction() {
+      upperBody.play(null);
       stopPerformance();
     },
 
     setIdleMotion(tracks) {
+      upperBody.restore();
       stopPerformance();
-      stanceAction.stop();
-      mixer.uncacheAction(stanceClip);
-      stanceClip = tracks ? (tracksToClip(tracks, vrm, "imported-idle") ?? restClip) : restClip;
+      const nextClip = tracks ? (tracksToClip(tracks, vrm, "imported-idle") ?? restClip) : restClip;
+      if (nextClip === stanceClip) return;
+      const previous = stanceAction;
+      stanceClip = nextClip;
       const animated = new Set(stanceClip.tracks.map((track) => track.name));
       for (const track of restClip.tracks) {
         if (!animated.has(track.name)) stanceClip.tracks.push(track.clone());
       }
       stanceAction = mixer.clipAction(stanceClip);
+      retiring.delete(stanceAction);
       stanceAction.reset().setLoop(THREE.LoopRepeat, Infinity).play();
-      mixer.update(0);
-      vrm.update(0);
+      previous.crossFadeTo(stanceAction, 0.35, false);
+      retiring.set(previous, mixer.time + 0.35);
     },
 
     resetSprings() {

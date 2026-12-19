@@ -46,6 +46,21 @@ function cue(overrides: Partial<DirectorCue> = {}): DirectorCue {
   };
 }
 
+it("drops autonomous and queued proactive actions on focus, preserving replies", () => {
+  const state = createDirectorState();
+  submitCue(state, cue({ source: "autonomy" }), ctx(), T0);
+  submitCue(state, cue({ source: "proactive", interruptPolicy: "queue" }), ctx(), T0);
+  expect(state.channels.body.queued).not.toBeNull();
+  const focused = ctx({ focused: true });
+  tickDirector(state, focused, T0 + 16);
+  expect(state.channels.body).toEqual({ active: null, queued: null });
+  expect(submitCue(state, cue({ source: "proactive" }), focused, T0 + 20).accepted).toBe(false);
+  expect(submitCue(state, cue({ source: "reply" }), focused, T0 + 20).accepted).toBe(true);
+  tickDirector(state, focused, T0 + 30);
+  expect(activeOn(state, "body")?.cue.source).toBe("reply");
+  expect(tickDirector(state, ctx(), T0 + 1100).started).toEqual([]);
+});
+
 describe("通道并行（AIRI 教训回归）", () => {
   it("face 与 body 同时活跃：body one-shot 全程不清 face", () => {
     const state = createDirectorState();

@@ -100,6 +100,7 @@ function fixture() {
   const bones = new Map(
     [
       "spine",
+      "neck",
       "head",
       "leftShoulder",
       "leftUpperArm",
@@ -129,6 +130,7 @@ function fixture() {
   const weights = new Map<string, number>();
   const vrm = {
     scene,
+    lookAt: { target: new THREE.Object3D() },
     meta: { metaVersion: "1" },
     humanoid: { getNormalizedBoneNode: (name: string) => bones.get(name), normalizedRestPose: {} },
     expressionManager: {
@@ -152,7 +154,7 @@ function fixture() {
     camera?.updateMatrixWorld(true);
     return camera;
   };
-  return { host: host as unknown as HTMLElement, frame, bones, weights };
+  return { host: host as unknown as HTMLElement, frame, bones, weights, lookAt: vrm.lookAt };
 }
 
 let now = 0;
@@ -330,7 +332,13 @@ describe("VRM stage rendering", () => {
     tracks.rotation.set("leftIndexProximal", openFinger);
     stage.driver.setIdleMotion(tracks);
     const elbow = bones.get("leftLowerArm")!;
+    const rest = elbow.quaternion.clone();
+    frame();
+    expect(elbow.quaternion.angleTo(rest)).toBeGreaterThan(0);
+    expect(elbow.quaternion.angleTo(rest)).toBeLessThan(0.12);
+    for (let index = 0; index < 4; index++) frame();
     const initial = elbow.quaternion.clone();
+    expect(elbow.rotation.x).toBeCloseTo(0.24, 3);
     for (let i = 0; i < 5; i++) frame();
     expect(elbow.quaternion.angleTo(initial)).toBeGreaterThan(0.03);
     for (let i = 0; i < 15; i++) frame();
@@ -346,6 +354,79 @@ describe("VRM stage rendering", () => {
     const resting = elbow.quaternion.clone();
     for (let i = 0; i < 10; i++) frame();
     expect(elbow.quaternion.angleTo(resting)).toBeLessThan(0.001);
+    stage.dispose();
+  });
+
+  it("layers a pose over idle during speech, leaves the other arm alone and returns", async () => {
+    const { host, frame, bones, weights } = fixture();
+    const stage = await loadVrmStage(host, "/model.vrm");
+    stage.driver.setIdleMotion(idleTracks());
+    stage.driver.applyState("talking", null);
+    stage.driver.setMouthOpen(0.6);
+    const pose = {
+      durationMs: 1600,
+      pitch: 4,
+      yaw: 0,
+      tilt: 14,
+      lean: 4,
+      leftArm: 0,
+      rightArm: 35,
+    };
+    expect(stage.driver.playPose(pose)).toBe(true);
+    const rightArm = bones.get("rightUpperArm")!;
+    for (let index = 0; index < 8; index++) frame();
+    expect(rightArm.rotation.z).toBeCloseTo(1.45 - THREE.MathUtils.degToRad(35));
+    expect(bones.get("leftUpperArm")!.rotation.z).toBeCloseTo(-1.45);
+    expect(bones.get("head")!.rotation.z).toBeCloseTo(THREE.MathUtils.degToRad(14));
+    expect(weights.get("aa")).toBe(0.6);
+    for (let index = 0; index < 8; index++) frame();
+    expect(rightArm.rotation.z).toBeCloseTo(1.45);
+    expect(bones.get("head")!.rotation.z).toBeCloseTo(0);
+    expect(stage.driver.playPose({ ...pose, pitch: 999 })).toBe(false);
+    expect(stage.driver.playPose(pose)).toBe(true);
+    frame();
+    stage.driver.stopAction();
+    frame();
+    expect(rightArm.rotation.z).toBeCloseTo(1.45);
+    stage.driver.applyState("sleeping", null);
+    expect(stage.driver.playPose(pose)).toBe(false);
+    stage.dispose();
+  });
+
+  it("damps neck tracking behind the eyes, limits the angle and suppresses happy blinks", async () => {
+    const { host, frame, bones, weights, lookAt } = fixture();
+    const stage = await loadVrmStage(host, "/model.vrm");
+    const neck = bones.get("neck")!;
+    stage.driver.applyState("idle", "happy");
+    stage.driver.setGaze(1, 0);
+    frame(20);
+    expect(lookAt.target.position.x).toBeGreaterThan(2);
+    expect(neck.rotation.y).toBeGreaterThan(0);
+    expect(neck.rotation.y).toBeLessThan(0.04);
+    expect(weights.get("happy")).toBeLessThan(0.75);
+    for (let index = 0; index < 200; index++) {
+      frame(20);
+      expect(weights.get("blink")).toBe(0);
+    }
+    expect(neck.rotation.y).toBeCloseTo(THREE.MathUtils.degToRad(14), 4);
+    stage.driver.applyState("sleeping", null);
+    frame();
+    expect(neck.rotation.y).toBeCloseTo(0);
+    expect(weights.get("blink")).toBe(1);
+    stage.dispose();
+  });
+
+  it("closes the eyes gradually for a local nap and wakes for speech", async () => {
+    const { host, frame, weights } = fixture();
+    const stage = await loadVrmStage(host, "/model.vrm");
+    stage.driver.setDozing(true);
+    frame(40);
+    expect(weights.get("blink")).toBeLessThan(0.5);
+    for (let index = 0; index < 45; index++) frame(40);
+    expect(weights.get("blink")).toBeGreaterThan(0.98);
+    stage.driver.applyState("talking", "happy");
+    for (let index = 0; index < 15; index++) frame(40);
+    expect(weights.get("blink")).toBe(0);
     stage.dispose();
   });
 
@@ -390,10 +471,95 @@ describe("VRM stage rendering", () => {
     expect(mocks.remove).toHaveBeenCalledOnce();
   });
 
-  it("loads and stays still with no bundled or available motion assets", async () => {
+  it.each([30, 15])("holds the %i fps budget with rounded display timestamps", async (fps) => {
+    const { host, frame } = fixture();
+    const stage = await loadVrmStage(host, "/model.vrm");
+    stage.driver.setFps(fps);
+    for (let index = 0; index < 600; index++) frame(index % 3 === 0 ? 16 : 17);
+    expect(Math.abs(mocks.render.mock.calls.length - fps * 10)).toBeLessThanOrEqual(1);
+    stage.dispose();
+  });
+
+  it("breathes and shifts weight without drift or assets, and restores the exact resting pose", async () => {
+    const { host, frame, bones, lookAt } = fixture();
+    const stage = await loadVrmStage(host, "/model.vrm");
+    const spine = bones.get("spine")!;
+    const head = bones.get("head")!;
+    stage.driver.setGaze(0.5, 0);
+    let maxBreath = 0;
+    let maxSway = 0;
+    let maxGlance = 0;
+    for (let index = 0; index < 1200; index++) {
+      frame(50);
+      maxBreath = Math.max(maxBreath, Math.abs(spine.rotation.x));
+      maxSway = Math.max(maxSway, Math.abs(spine.rotation.z));
+      maxGlance = Math.max(maxGlance, Math.abs(lookAt.target.position.x - 1.1));
+    }
+    expect(maxBreath).toBeGreaterThan(0.01);
+    expect(maxBreath).toBeLessThan(0.015);
+    expect(maxSway).toBeGreaterThan(0.015);
+    expect(maxSway).toBeLessThan(0.025);
+    expect(maxGlance).toBeGreaterThan(0.01);
+    expect(maxGlance).toBeLessThanOrEqual(0.06);
+    expect(mocks.motionLoad).not.toHaveBeenCalled();
+    stage.driver.setNaturalIdle(false);
+    frame();
+    expect(spine.quaternion.toArray()).toEqual([0, 0, 0, 1]);
+    expect(head.quaternion.toArray()).toEqual([0, 0, 0, 1]);
+    expect(lookAt.target.position.toArray()).toEqual([1.1, 1.25, 2.5]);
+    stage.dispose();
+  });
+
+  it("gives speech, sleep and authored actions priority and resumes on idle", async () => {
+    const { host, frame, bones, weights } = fixture();
+    const stage = await loadVrmStage(host, "/model.vrm");
+    const spine = bones.get("spine")!;
+    frame();
+    expect(spine.rotation.x).not.toBe(0);
+    stage.driver.applyState("talking", "happy");
+    stage.driver.setMouthOpen(0.72);
+    frame();
+    expect(spine.rotation.x).toBeCloseTo(0, 8);
+    expect(weights.get("aa")).toBe(0.72);
+    expect(weights.get("happy")).toBe(0.75);
+    stage.driver.applyState("sleeping", null);
+    frame();
+    expect(weights.get("blink")).toBe(1);
+    stage.driver.applyState("idle", null);
+    stage.driver.playAction(motion, armTracks());
+    for (let index = 0; index < 5; index++) frame();
+    expect(spine.rotation.x).toBeCloseTo(0, 8);
+    stage.driver.stopAction();
+    for (let index = 0; index < 5; index++) frame();
+    expect(spine.rotation.x).toBeGreaterThan(0.008);
+    stage.dispose();
+  });
+
+  it("attenuates the overlay on imported idle and preserves posture across repeated frames", async () => {
+    const { host, frame, bones } = fixture();
+    const stage = await loadVrmStage(host, "/model.vrm");
+    const spine = bones.get("spine")!;
+    frame();
+    stage.driver.setIdleMotion(idleTracks());
+    stage.driver.setPosture({ bodyZ: 10 });
+    for (let index = 0; index < 50; index++) frame();
+    expect(Math.abs(spine.rotation.x)).toBeGreaterThan(0.001);
+    expect(Math.abs(spine.rotation.x)).toBeLessThan(0.004);
+    expect(spine.rotation.z).toBeCloseTo(THREE.MathUtils.degToRad(10), 1);
+    stage.driver.setNaturalIdle(false);
+    frame();
+    expect(spine.rotation.z).toBeCloseTo(THREE.MathUtils.degToRad(10), 6);
+    stage.driver.setPosture({ bodyZ: 0 });
+    frame();
+    expect(spine.rotation.z).toBeCloseTo(0, 8);
+    stage.dispose();
+  });
+
+  it("keeps the original static fallback with natural idle disabled and no assets", async () => {
     const { host, frame, bones } = fixture();
     mocks.motionLoad.mockRejectedValue(new Error("motion library empty"));
     const stage = await loadVrmStage(host, "/model.vrm");
+    stage.driver.setNaturalIdle(false);
     const initial = bones.get("head")!.quaternion.clone();
     for (let i = 0; i < 30; i++) frame();
     expect(mocks.motionLoad).not.toHaveBeenCalled();

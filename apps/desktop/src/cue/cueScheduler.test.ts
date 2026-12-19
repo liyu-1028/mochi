@@ -48,6 +48,29 @@ const convert = (c: CharacterCueData, channel: "face" | "body", now: number) => 
 });
 
 describe("submitCue", () => {
+  it("schedules a validated pose once on the body channel at speech start", () => {
+    const state = createCueScheduler();
+    const pose = {
+      durationMs: 1600,
+      pitch: 4,
+      yaw: 0,
+      tilt: 14,
+      lean: 4,
+      leftArm: 0,
+      rightArm: 35,
+    };
+    const event = cue({ channels: { pose }, sync: "speech_start" });
+    submitCue(state, event, 0, 1);
+    submitCue(state, event, 0, 2);
+    expect(dueCues(state, 5, convert)).toEqual([]);
+    beginSpeech(state, "hi", 2000, 10);
+    expect(dueCues(state, 10, convert)).toEqual([
+      expect.objectContaining({ channel: "body", pose, durationMs: 1600 }),
+    ]);
+    submitCue(state, cue({ cueId: "bad", channels: { pose: { ...pose, tilt: 90 } } }), 1, 20);
+    expect(dueCues(state, 30, convert)).toEqual([]);
+  });
+
   it("信封 ts + ttl 已过 → 到达即丢（expired）", () => {
     const s = createCueScheduler();
     // ts=0、ttl=15000 → now=15000 时已过期

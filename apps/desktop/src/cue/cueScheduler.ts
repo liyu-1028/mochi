@@ -17,7 +17,7 @@
  * vitest 可精确推演（乱序/迟到/超 TTL 用例）。
  */
 
-import type { CharacterCueData } from "@mochi/protocol";
+import { isCuePose, type CharacterCueData } from "@mochi/protocol";
 import type { DirectorCue } from "../character/actionDirector";
 import { sentenceStartTimes, splitSentences } from "./sentences";
 
@@ -154,10 +154,28 @@ export function dueCues(
     }
     const channels: Array<"face" | "body"> = [];
     if (p.cue.channels.face) channels.push("face");
-    if (p.cue.channels.body) channels.push("body");
+    if (p.cue.channels.body || p.cue.channels.pose) channels.push("body");
     for (const channel of channels) {
       if (state.fired.has(`${p.cue.cueId}:${channel}`)) continue;
       state.fired.add(`${p.cue.cueId}:${channel}`);
+      if (channel === "body" && !p.cue.channels.body) {
+        const pose = p.cue.channels.pose;
+        if (p.cue.source !== "reply" || !isCuePose(pose)) continue;
+        due.push({
+          cueId: `${p.cue.cueId}:body`,
+          actionId: "reply_pose",
+          pose,
+          channel,
+          priority: 45,
+          interruptPolicy: "replace",
+          ttlMs: p.cue.ttlMs,
+          cooldownMs: 0,
+          durationMs: pose.durationMs,
+          source: "reply",
+          createdAt: p.envelopeTs,
+        });
+        continue;
+      }
       const converted = convert(p.cue, channel, now);
       if (converted) due.push(converted);
     }

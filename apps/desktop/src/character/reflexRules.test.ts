@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { TAP_REPEAT_COUNT, TAP_WINDOW_MS } from "./reflexRules";
 import {
   buildCue,
+  classifyTouch,
+  touchCues,
   isRepeatTap,
   DEFAULT_ACTION_MS,
   toolReflexCues,
@@ -12,6 +14,26 @@ import {
 } from "./reflexRules";
 
 const NOW = 1_000_000;
+
+describe("local touch reactions", () => {
+  it("distinguishes the upper head and face in head-relative coordinates", () => {
+    expect(classifyTouch(0, 0.11)).toBe("Head");
+    expect(classifyTouch(0.025, 0.05)).toBe("Face");
+    expect(classifyTouch(0.2, 0.05)).toBe("Body");
+    expect(classifyTouch(0, -0.2)).toBe("Body");
+  });
+
+  it("reacts without assets, with a separate response to repeated taps", () => {
+    const [pat, smile] = touchCues("Head", false, NOW);
+    const [poke, surprise] = touchCues("Face", false, NOW);
+    expect(pat.pose?.tilt).toBe(12);
+    expect(smile.actionId).toBe("happy");
+    expect(poke.pose?.pitch).toBeLessThan(0);
+    expect(surprise.actionId).toBe("surprised");
+    expect(touchCues("Body", false, NOW)).toHaveLength(1);
+    expect(touchCues("Body", true, NOW)[0].pose?.rightArm).toBe(15);
+  });
+});
 
 describe("buildCue", () => {
   it("one-shot 时长为固定动作窗口（motion 实际时长未知）", () => {

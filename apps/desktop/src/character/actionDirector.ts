@@ -15,7 +15,12 @@
  * 全部决策确定性（无随机源），vitest 全表覆盖；随机性属上游选择策略（M-D）。
  */
 
-import { ACTION_CHANNELS, type ActionChannel, type CharacterState } from "@mochi/protocol";
+import {
+  ACTION_CHANNELS,
+  type ActionChannel,
+  type CharacterState,
+  type CuePose,
+} from "@mochi/protocol";
 import type { InterruptPolicy } from "../api/skinsClient";
 
 /** 本地可执行通道：从协议词表派生（剔除预留的 voice/locomotion），
@@ -29,9 +34,10 @@ export const DIRECTOR_CHANNELS: readonly DirectorChannel[] = ACTION_CHANNELS.fil
 /** 系统级优先级线：>= 此值的 cue 可打断说话/拖拽（低优先级不得打扰用户交互） */
 export const BUSY_GUARD_PRIORITY = 80;
 
-export type CueSource = "reflex" | "tool" | "state" | "proactive" | "reply" | "system";
+export type CueSource = "reflex" | "tool" | "state" | "proactive" | "reply" | "system" | "autonomy";
 
 export interface DirectorCue {
+  pose?: CuePose;
   cueId: string;
   actionId: string;
   channel: DirectorChannel;
@@ -58,6 +64,7 @@ export interface DirectorContext {
   dragging: boolean;
   /** 性能护栏降档暂停装饰动画（省电） */
   decorationsPaused: boolean;
+  focused?: boolean;
 }
 
 export type RejectReason =
@@ -101,6 +108,10 @@ export function createDirectorState(): DirectorState {
   };
 }
 
+function suppressed(cue: DirectorCue, ctx: DirectorContext) {
+  return ctx.focused && (cue.source === "autonomy" || cue.source === "proactive");
+}
+
 function isBusy(ctx: DirectorContext): boolean {
   return ctx.speaking || ctx.state === "talking" || ctx.dragging;
 }
@@ -115,6 +126,10 @@ function decide(
   if (!DIRECTOR_CHANNELS.includes(cue.channel)) return { accepted: false, reason: "invalid" };
   if (cue.priority < 0 || cue.priority > 100) return { accepted: false, reason: "invalid" };
   if (cue.durationMs < 0) return { accepted: false, reason: "invalid" };
+  if (suppressed(cue, ctx) || (cue.source === "autonomy" && ctx.state !== "idle"))
+    return { accepted: false, reason: "busy_guard" };
+  if (cue.pose && (ctx.dragging || ctx.state === "sleeping" || ctx.state === "error"))
+    return { accepted: false, reason: "busy_guard" };
   if (now - cue.createdAt > cue.ttlMs) return { accepted: false, reason: "expired" };
   if ((state.cooldownUntil[cue.actionId] ?? 0) > now) {
     return { accepted: false, reason: "cooldown" };
@@ -181,13 +196,13 @@ export function submitCue(
 /**
  * 每帧推进：结算到期 one-shot、从单槽队列提升下一个可执行动作。
  * 必须先于消费方读 channels 调用（同帧提交的 cue 在下一帧才开始播放）。
- * ctx 预留：未来按上下文过滤提升（如省电时跳过装饰性队列项）。
  */
-export function tickDirector(state: DirectorState, _ctx: DirectorContext, now: number): TickResult {
+export function tickDirector(state: DirectorState, ctx: DirectorContext, now: number): TickResult {
   const result: TickResult = { started: [], ended: [] };
   for (const channel of DIRECTOR_CHANNELS) {
     const rt = state.channels[channel];
-    if (rt.active !== null && now >= rt.active.endsAt) {
+    if (rt.queued && suppressed(rt.queued, ctx)) rt.queued = null;
+    if (rt.active !== null && (now >= rt.active.endsAt || suppressed(rt.active.cue, ctx))) {
       result.ended.push(rt.active);
       rt.active = null;
     }

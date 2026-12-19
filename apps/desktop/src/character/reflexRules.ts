@@ -18,6 +18,7 @@
  */
 
 import type { SkinAction } from "../api/skinsClient";
+import type { CuePose } from "@mochi/protocol";
 import type { CueSource, DirectorChannel, DirectorCue } from "./actionDirector";
 import { DOZE_DURATION_MS, WINK_DURATION_MS } from "./actionTimings";
 
@@ -116,6 +117,31 @@ export function buildCue(
 export function isRepeatTap(tapTimes: readonly number[], now: number): boolean {
   const window = tapTimes.filter((t) => now - t <= TAP_WINDOW_MS);
   return window.length >= TAP_REPEAT_COUNT;
+}
+
+export type TouchZone = "Head" | "Face" | "Body";
+
+export function classifyTouch(horizontal: number, vertical: number): TouchZone {
+  if (Math.abs(horizontal) > 0.105 || vertical < -0.015 || vertical > 0.2) return "Body";
+  return vertical > 0.075 ? "Head" : "Face";
+}
+
+export function touchCues(zone: TouchZone, repeated: boolean, now: number): DirectorCue[] {
+  const surprised = repeated || zone === "Face";
+  const pose: CuePose = {
+    durationMs: surprised ? 1000 : 1200,
+    pitch: surprised ? -10 : 10,
+    yaw: surprised ? -9 : 0,
+    tilt: zone === "Head" ? 12 : 0,
+    lean: zone === "Head" ? 3 : 0,
+    leftArm: repeated ? 15 : 0,
+    rightArm: repeated ? 15 : 0,
+  };
+  const opts = { now, source: "reflex" as const, durationMs: pose.durationMs, ttlMs: 400 };
+  const body = buildCue(surprised ? "surprised" : "nod", { ...opts, channel: "body" });
+  body.pose = pose;
+  if (zone === "Body" && !repeated) return [body];
+  return [body, buildCue(surprised ? "surprised" : "happy", { ...opts, channel: "face" })];
 }
 
 /** 工具生命周期 → cue 序列（0~2 个；body+face 可并行）。
