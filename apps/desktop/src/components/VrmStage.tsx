@@ -7,7 +7,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LOCOMOTION_ACTIONS, type LocomotionActionId } from "@mochi/protocol";
+import { LOCOMOTION_ACTIONS, type CuePose, type LocomotionActionId } from "@mochi/protocol";
 import { loadVrmStage, type VrmStage as VrmStageHandle } from "../character/vrm/driver";
 import { pickImportedIdleMotion } from "../character/vrm/motions";
 import { loadMotionTracks } from "../character/vrm/motionLoader";
@@ -22,6 +22,7 @@ import {
 } from "../character/mouth";
 import { ttsPlayer } from "../character/ttsPlayer";
 import { getCursor, reportCursor } from "../passthrough/cursorTracker";
+import { fileDragStep, fileReaction } from "../character/fileReflex";
 import {
   LOCOMOTION_STAY_MS,
   approachLerp,
@@ -41,12 +42,17 @@ import {
 import {
   buildCue,
   isRepeatTap,
+  touchCues,
   toolReflexCues,
   IDLE_ROTATION_INTERVAL_MS,
   TAP_WINDOW_MS,
   HOLD_THRESHOLD_MS,
 } from "../character/reflexRules";
-import { dueCues as dueReplyCues, type CueConverter } from "../cue/cueScheduler";
+import {
+  dueCues as dueReplyCues,
+  submitCue as queueCue,
+  type CueConverter,
+} from "../cue/cueScheduler";
 import {
   createSampleWindow,
   decorationsPaused,
@@ -58,6 +64,8 @@ import { useConversation } from "../store/conversation";
 import { useTTSState } from "../hooks/useTTS";
 import { scheduleReplyCue, useReplyCueScheduler } from "../hooks/useReplyCueScheduler";
 import { useSettings } from "../store/settings";
+import { useAutonomy } from "../brain/useAutonomy";
+import { focusGuard } from "../brain/focusGuard";
 import { CharacterBadge } from "./CharacterBadge";
 
 /** 本地冒烟检查读取最近播放的动作和回复事件。 */
@@ -65,9 +73,12 @@ const devHook: {
   lastPlayMotion: { group: string; at: number } | null;
   lastReplyCue: { actionId: string; channel: string; at: number } | null;
   hitTest: (x: number, y: number) => boolean;
+  previewPose?: (pose: CuePose) => void;
+  hitZone?: (clientX: number, clientY: number) => string | undefined;
 } = { lastPlayMotion: null, lastReplyCue: null, hitTest: () => false };
 
 interface VrmStageProps {
+  interactionOpen?: boolean;
   skin: { id: string; resourceBaseUrl: string; modelFile?: string } | null;
   onActivate?: () => void;
   onContextMenu?: (x: number, y: number) => void;
@@ -77,6 +88,7 @@ interface VrmStageProps {
 }
 
 export function VrmStage({
+  interactionOpen = false,
   skin,
   onActivate,
   onContextMenu,
@@ -89,6 +101,7 @@ export function VrmStage({
   const previousStageRef = useRef<VrmStageHandle | null>(null);
   const mouthRef = useRef<MouthState>(MOUTH_CLOSED);
   const gazeTargetRef = useRef<GazeTarget>({ x: 0, y: 0 });
+  const fileTargetRef = useRef<GazeTarget | null>(null);
   const gazeCurrentRef = useRef<GazeTarget>({ x: 0, y: 0 });
   const [locomotion, setLocomotion] = useState<LocomotionActionId | null>(null);
   const locomotionRef = useRef<LocomotionActionId | null>(null);
@@ -119,6 +132,7 @@ export function VrmStage({
   const lastTextDelta = useConversation((s) => s.lastTextDelta);
   const pendingCues = useConversation((s) => s.pendingCues);
   const powerSave = useSettings((s) => s.powerSave);
+  const naturalIdle = useSettings((s) => s.naturalIdle);
 
   // ------------------------------------------------------------------
   // Action Director（本地反射与单次动作调度）
@@ -142,6 +156,17 @@ export function VrmStage({
   const cueSchedulerRef = useReplyCueScheduler(directorRef);
   /** 用户动作库（面板增删改）：低频轮询刷新（30s；面板与主窗口是独立 webview） */
   const userMotionsRef = useRef<Map<string, MotionEntry>>(new Map());
+  const autonomous = useSettings((state) => state.autonomy.enabled);
+  const occupied = useConversation(
+    (state) => state.activeRunId !== null || state.pendingIntent !== null,
+  );
+  const currentGoal = useAutonomy(
+    ready,
+    interactionOpen || occupied,
+    directorRef,
+    directorCtxRef,
+    userMotionsRef,
+  );
   const idleRequestRef = useRef(0);
   const idleKeyRef = useRef<string | null>(null);
   const syncImportedIdle = (stage: VrmStageHandle, force = false) => {
@@ -238,15 +263,35 @@ export function VrmStage({
   };
 
   directorCtxRef.current = {
+    focused: focusGuard.getState().active,
     state: ttsPlaying ? "talking" : characterState,
     speaking: ttsPlaying,
     dragging: holdActiveAtRef.current !== null && Date.now() - holdActiveAtRef.current < 2000,
-    decorationsPaused: decorationsPaused(powerLevelRef.current),
+    decorationsPaused: powerSave || decorationsPaused(powerLevelRef.current),
   };
 
   useEffect(() => {
     if (import.meta.env.DEV) {
       devHook.hitTest = (x, y) => (stageRef.current?.driver.hitTestAt(x, y).length ?? 0) > 0;
+      devHook.hitZone = (clientX, clientY) =>
+        stageRef.current?.driver.hitTestAt(clientX, clientY)[0];
+      devHook.previewPose = (pose) => {
+        const now = Date.now();
+        queueCue(
+          cueSchedulerRef.current,
+          {
+            cueId: `preview-${now}`,
+            source: "reply",
+            channels: { pose },
+            sync: "immediate",
+            priority: 45,
+            interruptPolicy: "replace",
+            ttlMs: 1500,
+          },
+          now,
+          now,
+        );
+      };
       (window as unknown as { __mochiDirector?: typeof devHook }).__mochiDirector = devHook;
     }
   }, []);
@@ -256,7 +301,9 @@ export function VrmStage({
     if (pendingCues.length === 0) return;
     if (import.meta.env.DEV) console.debug(`[vrm] 排水 pendingCues=${pendingCues.length}`);
     const locoHits: LocomotionActionId[] = [];
-    for (const { cue } of pendingCues) {
+    for (const { cue, ts } of pendingCues) {
+      if (cue.source === "proactive" && focusGuard.getState().active) continue;
+      scheduleReplyCue(cueSchedulerRef.current, cue, ts, Date.now());
       const lid = cue.channels.locomotion?.actionId;
       if (lid && (LOCOMOTION_ACTIONS as readonly string[]).includes(lid)) {
         locoHits.push(lid as LocomotionActionId);
@@ -268,11 +315,18 @@ export function VrmStage({
       locomotionSinceRef.current = Date.now();
       if (import.meta.env.DEV) console.debug(`[locomotion] ${target}`);
     }
-    for (const { cue, ts } of pendingCues) {
-      scheduleReplyCue(cueSchedulerRef.current, cue, ts, Date.now());
-    }
     consumePendingCues(pendingCues.length);
   }, [pendingCues, consumePendingCues]);
+
+  useEffect(
+    () =>
+      focusGuard.subscribe(({ active }) => {
+        if (!active) return;
+        const scheduler = cueSchedulerRef.current;
+        scheduler.pending = scheduler.pending.filter(({ cue }) => cue.source !== "proactive");
+      }),
+    [cueSchedulerRef],
+  );
 
   // 自动回位
   useEffect(() => {
@@ -318,13 +372,14 @@ export function VrmStage({
     for (const cue of cues) {
       if (
         cue.channel === "body" &&
+        !cue.pose &&
         cue.actionId !== "idle_neutral" &&
         !userMotionsRef.current.has(cue.actionId)
       )
         continue;
       const motion = cue.channel === "body" ? userMotionsRef.current.get(cue.actionId) : undefined;
       const resolved = motion
-        ? { ...cue, durationMs: motion.durationMs, cooldownMs: motion.cooldownMs }
+        ? { ...cue, pose: undefined, durationMs: motion.durationMs, cooldownMs: motion.cooldownMs }
         : cue;
       const verdict = submitCue(directorRef.current, resolved, ctx, Date.now());
       if (import.meta.env.DEV) {
@@ -334,6 +389,46 @@ export function VrmStage({
       }
     }
   }, []);
+
+  useEffect(() => {
+    if (!ready || !import.meta.env.DEV || !("__TAURI_INTERNALS__" in window)) return;
+    let disposed = false;
+    let timeout: number | undefined;
+    const reset = () => {
+      fileTargetRef.current = null;
+      window.clearTimeout(timeout);
+    };
+    const subscription = getCurrentWindow().onDragDropEvent(({ payload }) => {
+      const stage = stageRef.current;
+      const host = containerRef.current;
+      if (disposed || !stage || !host) return;
+      const ctx = directorCtxRef.current;
+      if (ctx.state !== "idle" || ctx.dragging || ctx.decorationsPaused) {
+        reset();
+        return;
+      }
+      const rect = host.getBoundingClientRect();
+      const { point, reaction } = fileDragStep(
+        fileTargetRef.current !== null,
+        payload,
+        rect,
+        window.devicePixelRatio,
+        (clientX, clientY) => stage.driver.hitTestAt(clientX, clientY).length > 0,
+      );
+      reset();
+      if (point) {
+        fileTargetRef.current = normalizeGaze(point.x, point.y, rect);
+        timeout = window.setTimeout(reset, 2500);
+      }
+      if (reaction) submitReflexes([fileReaction(reaction, Date.now())]);
+    });
+    const listener = subscription.catch(() => null);
+    return () => {
+      disposed = true;
+      reset();
+      void listener.then((unlisten) => unlisten?.());
+    };
+  }, [ready, submitReflexes]);
 
   useEffect(() => {
     const prev = toolStatusRef.current;
@@ -450,6 +545,8 @@ export function VrmStage({
   useEffect(() => {
     if (!ready) return;
     const sampleWindow = createSampleWindow();
+    const baseFps = effectiveState === "talking" ? 60 : 30;
+    if (powerSave) powerLevelRef.current = 2;
     let lastNow: number | null = null;
     let evaluateAccum = 0;
     let raf = 0;
@@ -481,13 +578,18 @@ export function VrmStage({
         const next = nextFpsLevel(powerLevelRef.current, avg, powerSave);
         if (next !== powerLevelRef.current) {
           powerLevelRef.current = next;
-          stage.driver.setFps(effectiveFps(30, next));
         }
         evaluateAccum = 0;
       }
 
       const driver = stage.driver;
       const now = Date.now();
+      const holdStart = holdActiveAtRef.current;
+      const context = directorCtxRef.current;
+      context.dragging = holdStart !== null && now - holdStart < 2000;
+      context.focused = focusGuard.getState().active;
+      context.decorationsPaused = powerSave || decorationsPaused(powerLevelRef.current);
+      driver.setNaturalIdle(naturalIdle && !context.decorationsPaused && !context.dragging);
       tickDirector(directorRef.current, directorCtxRef.current, now);
       for (const c of dueReplyCues(cueSchedulerRef.current, now, cueConvertRef.current)) {
         const verdict = submitCue(directorRef.current, c, directorCtxRef.current, now);
@@ -499,6 +601,9 @@ export function VrmStage({
         devHook.lastReplyCue = { actionId: c.actionId, channel: c.channel, at: now };
       }
 
+      const dozing = currentGoal() === "nap";
+      driver.setDozing(dozing);
+      driver.setFps(effectiveFps(dozing ? 15 : baseFps, powerLevelRef.current));
       const bodyAction = activeOn(directorRef.current, "body");
       if (bodyAction === null && bodyHandledRef.current !== null) {
         bodyHandledRef.current = null;
@@ -510,7 +615,12 @@ export function VrmStage({
         const actionId = bodyAction.cue.actionId;
         const userEntry = userMotionsRef.current.get(actionId);
         const def = userEntry ?? null;
-        playResolvedAction(actionId);
+        if (bodyAction.cue.pose) {
+          actionRequestRef.current += 1;
+          driver.playPose(bodyAction.cue.pose);
+        } else {
+          playResolvedAction(actionId);
+        }
         devHook.lastPlayMotion = { group: actionId, at: Date.now() };
         // 问号贴图（H4）：question 动作同期头顶浮出「？」
         if (def?.id === "question") {
@@ -535,7 +645,11 @@ export function VrmStage({
       }
 
       // 视线（talking/idle 启用；VRM sleeping/error 由 applyState 情绪基调处理）
-      gazeTargetRef.current = stageGazeTarget();
+      if (context.state !== "idle" || context.dragging || context.decorationsPaused)
+        fileTargetRef.current = null;
+      gazeTargetRef.current = dozing
+        ? { x: 0, y: 0 }
+        : (fileTargetRef.current ?? stageGazeTarget());
       gazeCurrentRef.current = lerpGaze(gazeCurrentRef.current, gazeTargetRef.current);
       driver.setGaze(gazeCurrentRef.current.x, gazeCurrentRef.current.y);
 
@@ -558,7 +672,7 @@ export function VrmStage({
         cur.dy = approachLerp(cur.dy, targetPose.dy);
         cur.scale = approachLerp(cur.scale, targetPose.scale);
         cur.bodyZ = approachLerp(cur.bodyZ, targetPose.bodyZ);
-        cur.headZ = approachLerp(cur.headZ, targetPose.headZ);
+        cur.headZ = approachLerp(cur.headZ, dozing ? -12 : targetPose.headZ);
         cur.bodyY = approachLerp(cur.bodyY, targetPose.bodyY);
         cur.headY = approachLerp(cur.headY, targetPose.headY);
         driver.setPosture({
@@ -581,12 +695,12 @@ export function VrmStage({
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [ready, ttsPlaying, powerSave]);
+  }, [ready, ttsPlaying, effectiveState, powerSave, naturalIdle, currentGoal]);
 
   // 闲置轮换池
   const idleSinceRef = useRef(Date.now());
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || autonomous) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
       if (effectiveState !== "idle") {
@@ -603,7 +717,7 @@ export function VrmStage({
       ]);
     }, IDLE_ROTATION_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [ready, effectiveState, submitReflexes]);
+  }, [ready, effectiveState, submitReflexes, autonomous]);
 
   // ------------------------------------------------------------------
   // 交互（命中才响应点击、长按和拖拽）
@@ -615,23 +729,11 @@ export function VrmStage({
   };
   const handleClick = (e: ReactMouseEvent) => {
     if (e.button !== 0) return;
-    if (!hitTestNow(e.clientX, e.clientY)) return;
+    const zone = stageRef.current?.driver.hitTestAt(e.clientX, e.clientY)[0];
+    if (!zone) return;
     const nowMs = Date.now();
     tapsRef.current = [...tapsRef.current.filter((t) => nowMs - t <= TAP_WINDOW_MS), nowMs];
-    if (isRepeatTap(tapsRef.current, nowMs)) {
-      submitReflexes([
-        buildCue("surprised", {
-          channel: "body",
-          source: "reflex",
-          now: nowMs,
-          actions: undefined,
-        }),
-      ]);
-    } else {
-      submitReflexes([
-        buildCue("nod", { channel: "body", source: "reflex", now: nowMs, actions: undefined }),
-      ]);
-    }
+    submitReflexes(touchCues(zone, isRepeatTap(tapsRef.current, nowMs), nowMs));
     onActivate?.();
   };
   const handlePointerDown = (e: ReactMouseEvent) => {

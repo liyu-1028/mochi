@@ -272,6 +272,7 @@ export default function App() {
       <div className="app__stage">
         <VrmStage
           skin={activeSkin}
+          interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
           onActivate={() => setChatOpen(true)}
           onContextMenu={(x, y) => setMenu({ x, y })}
           onModelReady={handleVrmModelReady}
