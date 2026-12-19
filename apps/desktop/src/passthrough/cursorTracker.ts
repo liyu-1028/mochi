@@ -20,6 +20,13 @@ interface CursorSample {
 
 let last: CursorSample = { x: 0, y: 0, at: 0, fresh: false };
 
+export function toWindowPoint(
+  cursor: { x: number; y: number },
+  rect: { x: number; y: number; factor: number },
+) {
+  return { x: (cursor.x - rect.x) / rect.factor, y: (cursor.y - rect.y) / rect.factor };
+}
+
 export function reportCursor(x: number, y: number): void {
   last = { x, y, at: performance.now(), fresh: true };
 }

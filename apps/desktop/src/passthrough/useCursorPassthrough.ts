@@ -17,7 +17,7 @@
  */
 import { useEffect } from "react";
 import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
-import { reportCursor } from "./cursorTracker";
+import { reportCursor, toWindowPoint } from "./cursorTracker";
 
 /** 轮询间隔（ms）：穿透切换时延上限。 */
 const POLL_MS = 60;
@@ -85,7 +85,7 @@ export function useCursorPassthrough(getInteractiveAt: (x: number, y: number) =>
       lastEval = {
         cursor: cur,
         winRect: r,
-        local: { x: (cur.x - r.x) / r.factor, y: (cur.y - r.y) / r.factor },
+        local: toWindowPoint(cur, r),
         interactive,
         ignoring,
         toggles,
@@ -118,16 +118,15 @@ export function useCursorPassthrough(getInteractiveAt: (x: number, y: number) =>
         const r = fresh && !inside(fresh, cur) ? fresh : await refreshRect(now);
         // 追鼠标事实源：无条件上报（窗外坐标可为负/越界，消费方 normalizeGaze
         // clamp 到 ±1——角色保持朝窗外光标方向看）；拖拽中上报无害且更跟手
-        reportCursor((cur.x - r.x) / r.factor, (cur.y - r.y) / r.factor);
+        const local = toWindowPoint(cur, r);
+        reportCursor(local.x, local.y);
         if (!inside(r, cur)) {
           void setIgnoring(false); // 窗外：恢复接收，避免状态悬挂
           publishDebug(cur, r, null);
           return;
         }
         if (buttonsDown > 0) return; // 拖拽/按住中不切换
-        const lx = (cur.x - r.x) / r.factor;
-        const ly = (cur.y - r.y) / r.factor;
-        const interactive = getInteractiveAt(lx, ly);
+        const interactive = getInteractiveAt(local.x, local.y);
         publishDebug(cur, r, interactive);
         void setIgnoring(!interactive);
       } catch {
