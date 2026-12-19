@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Mochi focus smoke</title>
+  <main></main>
+  <script type="module">
+    import { createElement } from "react";
+    import { createRoot } from "react-dom/client";
+    import { AutonomySection } from "./src/components/AutonomySettings";
+    import { invoke } from "@tauri-apps/api/core";
+    import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
+    import { defaultAutonomy } from "./src/brain/activityArea";
+    import { moveWithinArea } from "./src/brain/roaming";
+    import { DOCK_HEIGHT, PAD, GAP } from "./src/layout/characterLayout";
+
+    async function run() {
+      const mainThread = await invoke("probe_ready");
+      const win = getCurrentWindow();
+      const checks = [];
+      const original = win.constructor.prototype.setPosition;
+      win.constructor.prototype.setPosition = async function (point) {
+        await original.call(this, point);
+        const actual = await this.outerPosition();
+        const actualSize = await this.outerSize();
+        checks.push([point.x, actual.x, actual.y, actualSize.width, actualSize.height]);
+      };
+      const monitor = await currentMonitor();
+      const size = await win.outerSize();
+      const start = await win.outerPosition();
+      const platform = await invoke("focus_platform");
+      const root = createRoot(document.querySelector("main"));
+      root.render(createElement(AutonomySection));
+      const expected = platform === "macos" ? 4 : platform === "windows" ? 1 : 0;
+      for (
+        let attempt = 0;
+        attempt < 15 && document.querySelectorAll("input[name]").length < expected;
+        attempt++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const options = Array.from(document.querySelectorAll("input[name]"));
+      if (
+        options.length !== expected ||
+        options.some((option) => option.checked || (option.disabled && option.name !== "geometry"))
+      ) {
+        throw new Error("focus permissions are missing, unavailable or enabled by default");
+      }
+      root.unmount();
+      const capture = new URLSearchParams(location.search).has("capture");
+      const signal = await invoke("sample_focus", {
+        permissions: { fullscreen: false, typing: false, meeting: false },
+      });
+      if (
+        signal.protected ||
+        signal.typing !== null ||
+        signal.fullscreen !== null ||
+        signal.meeting !== null
+      )
+        throw new Error("unexpected signal");
+      const prefs = { ...defaultAutonomy, fullscreen: true, roam: true, left: 12, right: 88 };
+      await moveWithinArea(prefs, "edge", () => true);
+      const end = await win.outerPosition();
+      const { position, size: work } = monitor.workArea;
+      const left = Math.ceil(position.x + work.width * 0.12);
+      const right = Math.floor(position.x + work.width * 0.88 - size.width);
+      const nearest = Math.abs(start.x - left) <= Math.abs(start.x - right) ? left : right;
+      let perch = null;
+      if (capture && platform === "macos") {
+        const read = () => invoke("probe_obstacle");
+        const before = await read();
+        const spatial = { ...prefs, geometry: true };
+        const framesBefore = checks.length;
+        let framesAtShift = null;
+        await moveWithinArea(
+          spatial,
+          "roam",
+          () => true,
+          async () => {
+            if (checks.length > framesBefore && framesAtShift === null) {
+              framesAtShift = checks.length;
+              await invoke("probe_shift");
+            }
+            return read();
+          },
+        );
+        const stopped = await win.outerPosition();
+        if (!before || framesAtShift !== checks.length || stopped.y === end.y)
+          throw new Error("Did not stop at the first window change");
+        const obstacle = await read();
+        if (!obstacle || obstacle.height !== 100 || obstacle.y === before.y)
+          throw new Error("No test window change " + JSON.stringify(obstacle));
+        await moveWithinArea(spatial, "roam", () => true, read);
+        const actual = await win.outerPosition();
+        const gap =
+          obstacle.y - (actual.y + size.height) / monitor.scaleFactor + DOCK_HEIGHT + PAD + GAP;
+        perch = { gap, actual, obstacle, stopped };
+        if (gap < 0 || gap >= 1 || actual.y === end.y || actual.x !== end.x)
+          throw new Error("Failed to land " + JSON.stringify(perch));
+      }
+      const render = capture
+        ? await (
+            await import("./src/brain/vrmProbe")
+          ).captureProbe(async (label, blob) => {
+            const png = Array.from(new Uint8Array(await blob.arrayBuffer()));
+            await invoke("probe_frame", { label, png });
+          })
+        : null;
+      const inside = checks.every(
+        ([requested, actual, y, , height]) =>
+          requested >= left &&
+          requested <= right &&
+          actual >= left &&
+          actual <= right &&
+          y >= position.y &&
+          y + height <= position.y + work.height,
+      );
+      const ok = mainThread && inside && Math.abs(end.x - nearest) <= 1 && end.y === start.y;
+      const detail = JSON.stringify({
+        platform,
+        mainThread,
+        scale: monitor.scaleFactor,
+        start,
+        end,
+        nearest,
+        perch,
+        inside,
+        frames: checks.length,
+        render,
+        optIns: options.map((option) => option.name),
+      });
+      await invoke("probe_done", { ok, detail });
+    }
+
+    if (location.search === "?obstacle=1") {
+      document.body.textContent = "Mochi · 窗口边界测试";
+      document.body.style.cssText =
+        "background:#e4edf6;color:#303c56;text-align:center;font:14px system-ui";
+    } else if (import.meta.env.DEV) {
+      run().catch((error) => invoke("probe_done", { ok: false, detail: String(error) }));
+    }
+  </script>
+</html>
