@@ -58,7 +58,7 @@ from ..store import HISTORY_LIMIT, SessionStore
 from .adapters.base import ChatMessage
 from .adapters.langchain import LangChainAdapter, _deltas_from_chunk, _to_lc_messages
 from .context import build_context_messages, compute_budget
-from .cue_extractor import CueStreamParser, _performable_actions, cue_prompt_section
+from .cue_extractor import POSE_PROMPT, CueStreamParser, _performable_actions, cue_prompt_section
 from .emotion import classify_reply_emotion
 from .errors import AgentError
 from .react_graph import build_react_graph, is_llm_chunk
@@ -230,6 +230,8 @@ class LLMAgentService(AgentService):
         if self._cue_enabled:
             skin = self._current_skin()
             effective_system += cue_prompt_section(skin)
+            if not proactive:
+                effective_system += POSE_PROMPT
         # 回复长度硬性要求（2026-09-28 用户可配）：同步告知模型真实上限，
         # 否则模型会自行宣称/按其它长度标准作答（实测：被 200 截断却自称 300~500 字）
         effective_system += reply_length_requirement(self._max_reply_chars)

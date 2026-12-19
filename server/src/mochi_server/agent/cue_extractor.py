@@ -29,6 +29,8 @@ import re
 import uuid
 from dataclasses import dataclass
 
+from pydantic import ValidationError
+
 from ..events import (
     ACTION_LABELS,
     CUE_INTERRUPT_POLICY_VALUES,
@@ -37,6 +39,7 @@ from ..events import (
     CueBodyChannel,
     CueChannels,
     CueFaceChannel,
+    CuePose,
     Emotion,
 )
 from ..skin_manifest import SkinManifest
@@ -49,6 +52,16 @@ _FACE_EMOTIONS = frozenset(e.value for e in Emotion)
 
 #: 单次回复的 cue 上限（防刷屏；超出丢弃计数）
 MAX_CUES_PER_REPLY = 8
+
+POSE_PROMPT = (
+    "\n仅当用户邀请你做动作或示范姿态时，可以用一次独立的上身姿态代替 VRMA。"
+    "在对应句前写 [[cue:pose:1600,4,0,14,4,0,35]]。七个整数依次是总毫秒数"
+    "(1000~2400)、头部俯仰(±15)、转头(±25)、歪头(±20)、上身侧倾(±8)、"
+    "左臂和右臂向外抬起角度(各0~55度)。各角度相对待机姿态，自动回正。"
+    "不要与其他动作标记叠加，不要念出参数。\n"
+)
+_POSE_TAG = re.compile(r"\[\[\s*cue\s*:\s*pose\s*:\s*([^\]]*)\]\]")
+_POSE_ATTEMPT = re.compile(r"\[\[\s*cue\s*:\s*pose\s*:", re.IGNORECASE)
 
 #: reply 来源 cue 的固定参数（服务端定值，模型不可指定）
 REPLY_CUE_PRIORITY = 45
@@ -101,6 +114,7 @@ class CueStreamParser:
         self._paren_depth = 0  # 全角括号深度（跨增量；括号内终止符不计入分句，M-F）
         self._emitted_any_text = False
         self._cue_count = 0
+        self._pose_sent = False
         # 丢弃计数（验收：越权/未知丢弃可在日志观测）
         self.dropped: dict[str, int] = {}
 
@@ -115,11 +129,20 @@ class CueStreamParser:
         while pos < len(buf):
             start = buf.find("[[", pos)
             if start < 0:
-                out.extend(self._emit_text(buf[pos:]))
+                if buf.endswith("["):
+                    self._hold = "["
+                    out.extend(self._emit_text(buf[pos:-1]))
+                else:
+                    out.extend(self._emit_text(buf[pos:]))
                 break
             # 标记前的普通文本先放行（并计入分句）
             out.extend(self._emit_text(buf[pos:start]))
             # 从 start 起尝试完整匹配；缓冲不足则挂起等下一增量
+            pose_tag = _POSE_TAG.match(buf, start)
+            if pose_tag:
+                out.extend(self._take_pose(pose_tag.group(1)))
+                pos = pose_tag.end()
+                continue
             match = _TAG_COMPLETE.match(buf, start)
             if match is None:
                 if _looks_like_tag_start(buf[start:]):
@@ -160,6 +183,9 @@ class CueStreamParser:
         if end >= 0:
             self._count(_DROP_MALFORMED)
             return self._hold[end + 2 :]
+        if _POSE_ATTEMPT.match(self._hold):
+            self._count(_DROP_MALFORMED)
+            return ""
         prefix = _MALFORMED_PREFIX.match(self._hold)
         self._count(_DROP_MALFORMED)
         return self._hold[prefix.end() :] if prefix else ""
@@ -195,12 +221,32 @@ class CueStreamParser:
         self._emitted_any_text = True
         return [ParserOutput(kind="text", text=text)]
 
+    def _take_pose(self, raw: str) -> list[ParserOutput]:
+        if self._source != "reply" or self._pose_sent:
+            self._count(_DROP_CAP)
+            return []
+        if len(raw) > 80 or not re.fullmatch(r"-?[0-9]{1,4}(?:\s*,\s*-?[0-9]{1,4}){6}\s*", raw):
+            self._count(_DROP_MALFORMED)
+            return []
+        duration, pitch, yaw, tilt, lean, left, right = map(int, raw.split(","))
+        try:
+            pose = CuePose(
+                duration_ms=duration,
+                pitch=pitch,
+                yaw=yaw,
+                tilt=tilt,
+                lean=lean,
+                left_arm=left,
+                right_arm=right,
+            )
+        except ValidationError:
+            self._count(_DROP_MALFORMED)
+            return []
+        self._pose_sent = True
+        return self._emit_cue(CueChannels(pose=pose))
+
     def _take_tag(self, raw_id: str) -> list[ParserOutput]:
         """白名单校验 + 构造 cue；越权/未知丢弃计数（不产文本）。"""
-        # 标记前的句末终止符（pending_tail）此时已确认完成——标记即位于下一句
-        if self._pending_tail:
-            self._sentences_done += 1
-            self._pending_tail = ""
         action_id = raw_id.strip()
         if action_id not in _AGENT_SELECTABLE and action_id not in _FACE_EMOTIONS:
             self._count(_DROP_UNKNOWN)
@@ -209,6 +255,15 @@ class CueStreamParser:
         if action_id == "idle_neutral":  # 理论被上面分支覆盖；显式双保险
             self._count(_DROP_TERMINAL)
             return []
+        if action_id in _FACE_EMOTIONS:
+            face = CueFaceChannel(emotion=action_id, intensity=REPLY_CUE_INTENSITY)
+            return self._emit_cue(CueChannels(face=face))
+        return self._emit_cue(CueChannels(body=CueBodyChannel(action_id=action_id)))
+
+    def _emit_cue(self, channels: CueChannels) -> list[ParserOutput]:
+        if self._pending_tail:
+            self._sentences_done += 1
+            self._pending_tail = ""
         self._cue_count += 1
         if self._cue_count > MAX_CUES_PER_REPLY:
             self._count(_DROP_CAP)
@@ -217,11 +272,6 @@ class CueStreamParser:
             sync, sentence_index = "speech_start", 1
         else:
             sync, sentence_index = "sentence_boundary", self._sentences_done + 1
-        channels: CueChannels = (
-            CueChannels(face=CueFaceChannel(emotion=action_id, intensity=REPLY_CUE_INTENSITY))
-            if action_id in _FACE_EMOTIONS
-            else CueChannels(body=CueBodyChannel(action_id=action_id))
-        )
         return [
             ParserOutput(
                 kind="cue",

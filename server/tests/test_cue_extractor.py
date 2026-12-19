@@ -49,6 +49,41 @@ def test_clean_tag_extracted_and_stripped() -> None:
     assert cues[0].ttl_ms == 15_000
 
 
+def test_pose_split_at_every_character_and_only_once() -> None:
+    parser = CueStreamParser("r", "m")
+    marker = "[[cue:pose:1600,4,0,14,4,0,35]]"
+    outputs = []
+    for char in f"看这里。{marker}这样吗？{marker}":
+        outputs.extend(parser.feed(char))
+    outputs += parser.flush()
+    assert _texts(outputs) == "看这里。这样吗？"
+    [cue] = _cues(outputs)
+    assert cue.sentence_index == 2
+    assert cue.channels.pose.right_arm == 35
+    assert cue.channels.pose.duration_ms == 1600
+    assert cue.channels.body is None
+
+
+@pytest.mark.parametrize(
+    "values",
+    ["50,0,0,0,0,0,0", "1000,0,90,0,0,0,0", "1200,1,1,0,0,0,56", "NaN", "hips,1"],
+)
+def test_invalid_pose_keeps_reply_and_following_face(values: str) -> None:
+    parser = CueStreamParser("r", "m")
+    outputs = parser.feed(f"好[[cue:pose:{values}]]呀[[cue:happy]]") + parser.flush()
+    assert _texts(outputs) == "好呀"
+    [cue] = _cues(outputs)
+    assert cue.channels.face.emotion == "happy"
+
+
+def test_pose_truncated_or_proactive_never_emitted() -> None:
+    parser = CueStreamParser("r", "m")
+    outputs = parser.feed("好[[cue:pose:1200,3,2") + parser.flush()
+    assert _texts(outputs) == "好"
+    proactive = CueStreamParser("r", "m", source="proactive")
+    assert not proactive.feed("[[cue:pose:1200,0,0,0,0,0,15]]")
+
+
 def test_body_cue_and_sentence_numbering() -> None:
     p = CueStreamParser("r", "m")
     outs = p.feed("第一句。[[cue:comfort]]第二句！[[cue:nod]]第三句")
@@ -233,6 +268,19 @@ def _system_text(model: ScriptedChatModel) -> str:
 
 def _ctx() -> AgentContext:
     return AgentContext(run_id="r-1", session_id="s-1", text="你好")
+
+
+@pytest.mark.asyncio
+async def test_pose_uses_same_reply_stream_without_extra_call() -> None:
+    agent, model = _cue_agent(
+        [[AIMessageChunk(content="["), AIMessageChunk(content="[cue:pose:1300,5,0,10,0,0,35]]嗨")]]
+    )
+    events = [event async for event in agent.run(_ctx())]
+    assert len(model.received) == 1
+    assert "cue:pose:" in _system_text(model)
+    [cue] = [payload for kind, payload in events if kind == "character.cue"]
+    assert cue.channels.pose.tilt == 10
+    assert next(payload.full_text for kind, payload in events if kind == "text.end") == "嗨"
 
 
 @pytest.mark.asyncio
