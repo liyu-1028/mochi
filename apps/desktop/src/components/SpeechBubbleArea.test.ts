@@ -14,6 +14,13 @@ const assistant = (id: string, text = "hi", extra: Partial<ChatMessage> = {}): C
   ...extra,
 });
 
+it("does not bring a previous bubble back when focus silences an unsolicited message", () => {
+  const messages = [assistant("old"), assistant("suggestion", "hello", { silenced: true })];
+  expect(pickBubbleStack(messages)).toEqual({});
+  const reply = assistant("reply");
+  expect(pickBubbleStack([...messages, reply])).toEqual({ prev: undefined, latest: reply });
+});
+
 const user = (id: string, text = "q"): ChatMessage => ({
   id,
   role: "user",

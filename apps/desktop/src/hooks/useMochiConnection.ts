@@ -6,6 +6,7 @@
  */
 import {
   COMMAND_TYPES,
+  EVENT_TYPES,
   createCommand,
   type ChatCancelData,
   type ChatInterruptData,
@@ -18,6 +19,7 @@ import {
 } from "@mochi/protocol";
 import { useCallback, useEffect, useRef } from "react";
 import { useAttentionSignals } from "./useAttentionSignals";
+import { focusGuard, useFocusGuard } from "../brain/focusGuard";
 import { sessionApi } from "../api/configClient";
 import { DEFAULT_SIDECAR_PORT, getRuntimePort } from "../api/sidecarRuntime";
 import { historyToMessages, useConversation } from "../store/conversation";
@@ -42,6 +44,13 @@ export function useMochiConnection(url: string) {
           useConversation.getState().activeSessionId === activeSessionId
         ) {
           useConversation.getState().applyEvent(event);
+          const { suggestion, activeRunId, silenceSuggestion } = useConversation.getState();
+          if (event.type === EVENT_TYPES.CompanionIntent && focusGuard.getState().active) {
+            silenceSuggestion();
+          }
+          if (event.type === EVENT_TYPES.RunStarted && suggestion?.muted && activeRunId) {
+            client.send(createCommand(COMMAND_TYPES.ChatInterrupt, { runId: activeRunId }));
+          }
         }
       },
       onStatusChange: (status) => {
@@ -154,6 +163,17 @@ export function useMochiConnection(url: string) {
 
   // 环境信号（M-D D3）：闲置与连续活跃上报（引擎 idle→silent 只记账；
   // focus 连续活跃超阈触发休息提醒 ask）
+  const reportFocus = useCallback(
+    (active: boolean) => {
+      sendSignal("focus_guard", 0, { active });
+      if (active) {
+        const runId = useConversation.getState().silenceSuggestion();
+        if (runId) interruptRun(runId);
+      }
+    },
+    [sendSignal, interruptRun],
+  );
+  useFocusGuard(status === "connected", reportFocus);
   useAttentionSignals(sendSignal);
 
   // DEV 观测/驱动钩子（M-D GUI 实测用，沿用 __mochiDirector 先例）：

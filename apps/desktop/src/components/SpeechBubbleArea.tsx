@@ -40,9 +40,10 @@ export interface BubbleStack {
 /** 纯函数便于单测：assistant 消息（不含历史回显）取最后两条，prev=倒数第二。 */
 export function pickBubbleStack(messages: ChatMessage[]): BubbleStack {
   const visible = messages.filter((m) => m.role === "assistant" && !m.fromHistory);
-  if (visible.length === 0) return {};
+  if (visible.length === 0 || visible.at(-1)?.silenced) return {};
+  const previous = visible.at(-2);
   return {
-    prev: visible.length > 1 ? visible[visible.length - 2] : undefined,
+    prev: previous?.silenced ? undefined : previous,
     latest: visible[visible.length - 1],
   };
 }

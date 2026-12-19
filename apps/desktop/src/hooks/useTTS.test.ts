@@ -159,6 +159,53 @@ describe("无语音的默认体验", () => {
     expect(ttsPlayer.play).not.toHaveBeenCalled();
   });
 
+  it("silences only unsolicited speech and discards its late text and cues", async () => {
+    runId = "r-focus";
+    messageId = "m-focus";
+    event("companion.intent", { intentId: "break", autonomous: true, action: "ask" });
+    event("run.started", { source: "proactive", intentId: "break" });
+    event("text.start", { role: "assistant" });
+    event("text.delta", { delta: "休息" });
+    expect(useTTSState.getState().reply?.text).toBe("休息");
+    expect(useConversation.getState().silenceSuggestion()).toBe(runId);
+    expect(useConversation.getState().pendingIntent).toBeNull();
+    expect(useConversation.getState().silenceSuggestion()).toBeNull();
+    expect(useTTSState.getState().reply).toBeNull();
+    event("text.delta", { delta: "一下" });
+    cue();
+    finish("休息一下");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(useConversation.getState().messages.at(-1)).toMatchObject({
+      text: "休息",
+      silenced: true,
+    });
+    expect(frame()).toEqual([]);
+    expect(ttsPlayer.play).not.toHaveBeenCalled();
+    start("user");
+    event("text.delta", { delta: "你好" });
+    expect(useConversation.getState().silenceSuggestion()).toBeNull();
+    expect(useTTSState.getState().reply?.text).toBe("你好");
+  });
+
+  it("keeps a late suggestion silent and leaves scheduled reminders alone", () => {
+    runId = "r-late";
+    messageId = "m-late";
+    event("companion.intent", { intentId: "break", autonomous: true });
+    useConversation.getState().silenceSuggestion();
+    event("run.started", { source: "proactive", intentId: "break" });
+    event("text.start", { role: "assistant" });
+    expect(useTTSState.getState().reply).toBeNull();
+    finish();
+    runId = "r-reminder";
+    messageId = "m-reminder";
+    event("companion.intent", { intentId: "later", autonomous: false });
+    event("run.started", { source: "proactive", intentId: "later" });
+    event("text.start", { role: "assistant" });
+    event("text.delta", { delta: "时间到了" });
+    expect(useConversation.getState().silenceSuggestion()).toBeNull();
+    expect(useTTSState.getState().reply?.text).toBe("时间到了");
+  });
+
   it("读取语音配置失败仍随文字演出", async () => {
     vi.mocked(configApi.getVoice).mockRejectedValue(new Error("offline"));
     start();

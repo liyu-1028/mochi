@@ -14,6 +14,7 @@
 import { type SignalKind, type SignalSalience } from "@mochi/protocol";
 import { useEffect, useRef } from "react";
 import { useConversation } from "../store/conversation";
+import { focusGuard } from "../brain/focusGuard";
 
 /** 闲置上报阈值：30 分钟无交互无回合 */
 export const IDLE_REPORT_MS = 30 * 60 * 1000;
@@ -39,6 +40,7 @@ export interface AttentionSnapshot {
   runActive: boolean;
   idleReported: boolean;
   focusReported: boolean;
+  lastInputAt?: number;
 }
 
 export interface AttentionReport {
@@ -80,7 +82,9 @@ export function evaluateAttentionReport(snap: AttentionSnapshot): {
 
   const spanMs = snap.now - next.spanStartAt;
   if (!snap.focusReported && spanMs >= FOCUS_REPORT_MS) {
-    reports.push({ kind: "focus_session", salience: 1, payload: { activeMs: spanMs } });
+    if (snap.lastInputAt === undefined || snap.now - snap.lastInputAt >= 10_000) {
+      reports.push({ kind: "focus_session", salience: 1, payload: { activeMs: spanMs } });
+    }
     next.focusReported = true;
   }
   return { reports, next };
@@ -99,10 +103,13 @@ export function useAttentionSignals(send: SendSignal): void {
   sendRef.current = send;
 
   useEffect(() => {
-    const bump = () => {
+    const bump = (event: Event) => {
       snapRef.current.lastActivityAt = Date.now();
+      if (event.type === "keydown" || event.type === "input") {
+        snapRef.current.lastInputAt = snapRef.current.lastActivityAt;
+      }
     };
-    const events: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "pointermove"];
+    const events: Array<keyof WindowEventMap> = ["pointerdown", "keydown", "input", "pointermove"];
     events.forEach((e) => window.addEventListener(e, bump, { passive: true }));
 
     // 回合状态订阅：run 进行中活动视为持续（不断链、不算闲置）
@@ -114,7 +121,9 @@ export function useAttentionSignals(send: SendSignal): void {
       snapRef.current.now = Date.now();
       const { reports, next } = evaluateAttentionReport(snapRef.current);
       snapRef.current = next;
-      for (const r of reports) sendRef.current(r.kind, r.salience, r.payload);
+      if (!focusGuard.getState().active) {
+        for (const r of reports) sendRef.current(r.kind, r.salience, r.payload);
+      }
     }, TICK_MS);
 
     return () => {

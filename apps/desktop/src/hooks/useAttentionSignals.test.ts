@@ -60,6 +60,15 @@ describe("idle 上报", () => {
 });
 
 describe("focus_session 上报", () => {
+  it("drops the reminder during typing without replaying it on the next tick", () => {
+    const now = T0 + FOCUS_REPORT_MS;
+    const result = evaluateAttentionReport(
+      snap({ now, lastActivityAt: now, lastInputAt: now - 1 }),
+    );
+    expect(result.reports).toEqual([]);
+    expect(evaluateAttentionReport({ ...result.next, now: now + 60_000 }).reports).toEqual([]);
+  });
+
   it("连续活跃 ≥55min → 上报一次", () => {
     // 连续活跃：span 起点 T0，用户一直有交互（lastActivityAt≈now）
     const r = evaluateAttentionReport(

@@ -214,7 +214,7 @@ export function connectReplyPlayback(): () => void {
     const message = [...state.messages]
       .reverse()
       .find((m) => m.role === "assistant" && !m.fromHistory);
-    if (!message) {
+    if (!message || message.silenced) {
       if (messageId !== null) stopSpeaking();
       messageId = null;
       return;

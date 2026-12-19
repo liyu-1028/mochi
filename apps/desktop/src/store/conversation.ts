@@ -33,6 +33,7 @@ export interface ChatMessage {
   /** 历史回显消息（hydrateHistory 注入）：不以气泡形式在主界面闪现，
       仅在聊天回忆面板回顾（测试报告 2026-08-05 Bug 3）。 */
   fromHistory?: boolean;
+  silenced?: boolean;
 }
 
 /** 工具调用的 UI 视图状态（M1-S4，6.5/6.6）：working 期间的 chip 与确认框数据源。 */
@@ -145,6 +146,13 @@ export interface ConversationState {
   cueRunIds: string[];
   /** 当前展示中的主动意图（M-D）：null = 无快速操作条 */
   pendingIntent: PendingIntentView | null;
+  suggestion: {
+    intentId: string;
+    runId: string | null;
+    messageId: string | null;
+    muted: boolean;
+  } | null;
+  silenceSuggestion: () => string | null;
   /** 清除主动意图（快速操作回传/过期/用户发消息时调用） */
   clearPendingIntent: () => void;
 
@@ -171,6 +179,7 @@ export const useConversation = create<ConversationState>()((set, get) => ({
     get().clearPendingIntent();
     set({
       activeSessionId: sessionId,
+      suggestion: null,
       status: "connecting",
       messages: [],
       characterState: "idle",
@@ -206,6 +215,25 @@ export const useConversation = create<ConversationState>()((set, get) => ({
   pendingCues: [],
   cueRunIds: [],
   pendingIntent: null,
+
+  suggestion: null,
+  silenceSuggestion: () => {
+    const { suggestion, activeRunId, pendingIntent } = get();
+    if (!suggestion || suggestion.muted) return null;
+    if (pendingIntent?.intentId === suggestion.intentId) get().clearPendingIntent();
+    set((state) => ({
+      suggestion: { ...suggestion, muted: true },
+      messages: state.messages.map((message) =>
+        message.id === suggestion.messageId
+          ? { ...message, silenced: true, streaming: false }
+          : message,
+      ),
+      ...(suggestion.runId && suggestion.runId === activeRunId
+        ? { pendingCues: [], isSpeaking: false, lastTextDelta: "" }
+        : {}),
+    }));
+    return suggestion.runId === activeRunId ? activeRunId : null;
+  },
 
   consumePendingCues: (n) => set((s) => (n > 0 ? { pendingCues: s.pendingCues.slice(n) } : {})),
 
@@ -249,10 +277,22 @@ export const useConversation = create<ConversationState>()((set, get) => ({
 
   applyEvent: (event) => {
     const data = event.data as Record<string, unknown>;
+    const suggestion = get().suggestion;
+    if (
+      suggestion?.muted &&
+      suggestion.runId &&
+      data.runId === suggestion.runId &&
+      (event.type.startsWith("text.") || event.type === EVENT_TYPES.CharacterCue)
+    )
+      return;
 
     switch (event.type) {
       case EVENT_TYPES.RunStarted:
         set({
+          suggestion:
+            suggestion && data.source === "proactive" && data.intentId === suggestion.intentId
+              ? { ...suggestion, runId: data.runId as string }
+              : null,
           activeRunId: data.runId as string,
           lastFinishReason: null,
           notice: null,
@@ -301,6 +341,10 @@ export const useConversation = create<ConversationState>()((set, get) => ({
 
       case EVENT_TYPES.TextStart:
         set((s) => ({
+          suggestion:
+            suggestion && suggestion.runId === data.runId
+              ? { ...suggestion, messageId: data.messageId as string }
+              : suggestion,
           messages: appendCapped(
             s.messages,
             { id: data.messageId as string, role: "assistant", text: "", streaming: true },
@@ -384,7 +428,13 @@ export const useConversation = create<ConversationState>()((set, get) => ({
             useConversation.setState({ pendingIntent: null });
           }, delay);
         }
-        set({ pendingIntent: intent });
+        set({
+          pendingIntent: intent,
+          suggestion:
+            data.autonomous === true
+              ? { intentId: intent.intentId, runId: null, messageId: null, muted: false }
+              : null,
+        });
         break;
       }
 
