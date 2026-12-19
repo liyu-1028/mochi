@@ -5,8 +5,6 @@
  * 系统托盘（S2）走原生，两套职责分离。
  *
  * 交互：光标处弹出（clamp 到窗口内）、点外部/Esc/选中即关、↑↓+Enter 键盘可达。
- * 尺寸：固定 160×140（MENU_WIDTH/HEIGHT）——窗口动态贴合角色后不再走
- * 百分比，CSS（styles.css .character-menu 的 px）与本文件的 clamp 估算同源。
  *
  * 点外部关闭走透明 backdrop（菜单下方铺满窗口的隐形层）：菜单打开期间
  * 窗口交互被它接管，点谁都是「先关菜单」，与系统下拉菜单语义一致。
@@ -32,13 +30,32 @@ type MenuEntry = {
   action?: () => void;
 };
 
-// 高频情感入口在前，设置以分隔线隔开殿后（见渲染）
 const MENU_ITEMS: MenuEntry[] = [
-  { id: "history", icon: "💬", labelKey: "menu.history" },
-  { id: "memory", icon: "🧠", labelKey: "menu.memory" },
-  { id: "skins", icon: "👗", labelKey: "menu.skins" },
-  { id: "motions", icon: "🤸", labelKey: "menu.motions" },
-  { id: "settings", icon: "⚙️", labelKey: "menu.settings" },
+  {
+    id: "history",
+    icon: "M4 17a9 8 0 1 1 4 2l-5 2z M8 10h8 M8 14h5",
+    labelKey: "menu.history",
+  },
+  {
+    id: "memory",
+    icon: "M12 20 4 12C-2 5 7 0 12 7c5-7 14-2 8 5z",
+    labelKey: "menu.memory",
+  },
+  {
+    id: "skins",
+    icon: "M8 3 2 7l3 5 2-1v10h10V11l2 1 3-5-6-4a4 4 0 0 1-8 0Z",
+    labelKey: "menu.skins",
+  },
+  {
+    id: "motions",
+    icon: "M13 5a2 2 0 1 1 4 0 2 2 0 0 1-4 0 M4 11l4-3 5 2 3 4 5-1 M13 10l-3 5 5 2 2 5 M10 15l-3 5H2",
+    labelKey: "menu.motions",
+  },
+  {
+    id: "settings",
+    icon: "M3 7h4m5 0h9M3 17h9m5 0h4 M7 7a2.5 2.5 0 1 1 5 0 2.5 2.5 0 0 1-5 0 M12 17a2.5 2.5 0 1 1 5 0 2.5 2.5 0 0 1-5 0",
+    labelKey: "menu.settings",
+  },
 ];
 
 // 开发期诊断入口：右键被 CharacterMenu 的 preventDefault 接管，WKWebView
@@ -47,7 +64,7 @@ const MENU_ITEMS: MenuEntry[] = [
 if (import.meta.env.DEV) {
   MENU_ITEMS.push({
     id: "devtools",
-    icon: "🐞",
+    icon: "M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16",
     labelKey: "menu.devtools",
     action: () => {
       if (!("__TAURI_INTERNALS__" in window)) return;
@@ -58,17 +75,18 @@ if (import.meta.env.DEV) {
   });
 }
 
-/** 单项高（px，与 styles.css .character-menu__item 同步）。 */
-const MENU_ITEM_H = 36;
-/** 菜单固定像素尺寸：窗口动态贴合角色后尺寸不再等比，固定值保证小窗下可读。
-    与 styles.css .character-menu 的 px 取值一一对应；调整任一侧都需同步另一侧。
-    高度随条目数推导（dev 构建含 devtools 多一项）。 */
-export const MENU_WIDTH = 160;
-export const MENU_HEIGHT = 32 + MENU_ITEMS.length * MENU_ITEM_H;
+export const MENU_WIDTH = 216;
+export const MENU_HEIGHT = MENU_WIDTH;
 
 /** 菜单像素尺寸（clamp 定位估算用，与 CSS 固定尺寸一致）。 */
-export function getMenuSize(): { width: number; height: number } {
-  return { width: MENU_WIDTH, height: MENU_HEIGHT };
+export function getMenuSize(winW = Infinity, winH = Infinity) {
+  const size = Math.max(0, Math.min(MENU_WIDTH, winW - 16, winH - 16));
+  return { width: size, height: size };
+}
+
+export function radialPosition(index: number, count: number) {
+  const angle = (index / count) * Math.PI * 2;
+  return { left: `${50 + 36 * Math.sin(angle)}%`, top: `${50 - 36 * Math.cos(angle)}%` };
 }
 
 /** 纯函数：把光标坐标 clamp 到窗口内（含 pad 边距），防菜单溢出动态窗口。 */
@@ -103,8 +121,8 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
 
   const winW = window.innerWidth;
   const winH = window.innerHeight;
-  const { width: menuW, height: menuH } = getMenuSize();
-  const pos = clampMenuPosition(x, y, menuW, menuH, winW, winH);
+  const { width, height } = getMenuSize(winW, winH);
+  const pos = clampMenuPosition(x - width / 2, y - height / 2, width, height, winW, winH);
 
   // 打开菜单时主动让窗口取焦。
   // macOS 右键不会把窗口变成 key window：若不取焦，之后「直接点其他应用」
@@ -166,14 +184,17 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
         e.preventDefault();
         onClose();
         break;
+      case "ArrowRight":
       case "ArrowDown":
         e.preventDefault();
         setFocused((i) => (i + 1) % MENU_ITEMS.length);
         break;
+      case "ArrowLeft":
       case "ArrowUp":
         e.preventDefault();
         setFocused((i) => (i - 1 + MENU_ITEMS.length) % MENU_ITEMS.length);
         break;
+      case " ":
       case "Enter":
         e.preventDefault();
         activate(MENU_ITEMS[focused]);
@@ -209,27 +230,38 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
         className="character-menu"
         role="menu"
         tabIndex={-1}
-        style={{ left: pos.x, top: pos.y }}
+        style={{ left: pos.x, top: pos.y, width, height }}
+        aria-activedescendant={`menu-${MENU_ITEMS[focused].id}`}
         onKeyDown={handleKeyDown}
-        onMouseLeave={() => setFocused(-1)}
         onContextMenu={(e) => e.preventDefault()}
       >
-        {MENU_ITEMS.map((item, i) => (
-          <div key={item.id}>
-            {item.id === "settings" ? <div className="character-menu__divider" /> : null}
-            <button
-              type="button"
-              role="menuitem"
-              className={`character-menu__item${focused === i ? " character-menu__item--focused" : ""}`}
-              onMouseEnter={() => setFocused(i)}
-              onClick={() => activate(item)}
+        <span className="character-menu__label" aria-hidden>
+          {t(MENU_ITEMS[focused].labelKey)}
+        </span>
+        {MENU_ITEMS.map((item, index) => (
+          <button
+            key={item.id}
+            id={`menu-${item.id}`}
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            aria-label={t(item.labelKey)}
+            className={`character-menu__item${focused === index ? " character-menu__item--focused" : ""}`}
+            style={radialPosition(index, MENU_ITEMS.length)}
+            onMouseEnter={() => setFocused(index)}
+            onClick={() => activate(item)}
+          >
+            <svg
+              width="23"
+              height="23"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              aria-hidden
             >
-              <span className="character-menu__icon" aria-hidden>
-                {item.icon}
-              </span>
-              {t(item.labelKey)}
-            </button>
-          </div>
+              <path d={item.icon} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
         ))}
       </div>
     </>

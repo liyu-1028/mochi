@@ -1,10 +1,15 @@
 /**
  * CharacterMenu 纯函数测试：
- * - getMenuSize：宽度固定 160，高度随条目数推导（dev 构建含 devtools 多一项）；
  * - clampMenuPosition：菜单不溢出窗口。
  */
 import { describe, expect, it } from "vitest";
-import { MENU_HEIGHT, MENU_WIDTH, clampMenuPosition, getMenuSize } from "./CharacterMenu";
+import {
+  MENU_HEIGHT,
+  MENU_WIDTH,
+  clampMenuPosition,
+  getMenuSize,
+  radialPosition,
+} from "./CharacterMenu";
 
 const WIN_W = 320;
 const WIN_H = 400;
@@ -15,21 +20,25 @@ function clamp(x: number, y: number) {
 }
 
 describe("getMenuSize", () => {
-  it("固定宽 160，高随条目数推导（32 + 36n，dev 构建含 devtools 项）", () => {
-    expect(MENU).toEqual({ width: 160, height: MENU_HEIGHT });
-    // 5 项基准（动作管理随 ADR-0011 P2.7 加入），dev 构建更高
-    expect(MENU_HEIGHT).toBeGreaterThanOrEqual(212);
+  it("适应窄窗口并保留两侧边距", () => {
+    expect(getMenuSize(180, 240)).toEqual({ width: 164, height: 164 });
+    expect(MENU).toEqual({ width: MENU_WIDTH, height: MENU_HEIGHT });
   });
 
-  it("常量与函数同源", () => {
-    expect(MENU_WIDTH).toBe(160);
-    expect(getMenuSize().height).toBe(MENU_HEIGHT);
+  it.each([5, 6])("均匀排布 %i 个菜单项，热区不重叠", (count) => {
+    const points = Array.from({ length: count }, (_, index) => radialPosition(index, count));
+    for (const [index, point] of points.entries()) {
+      const next = points[(index + 1) % count];
+      const dx = parseFloat(point.left) - parseFloat(next.left);
+      const dy = parseFloat(point.top) - parseFloat(next.top);
+      expect(Math.hypot(dx, dy)).toBeGreaterThan(24);
+    }
   });
 });
 
 describe("clampMenuPosition", () => {
   it("窗口中部原样返回", () => {
-    expect(clamp(100, 100)).toEqual({ x: 100, y: 100 });
+    expect(clamp(48, 100)).toEqual({ x: 48, y: 100 });
   });
 
   it("靠近右缘时向左收回", () => {

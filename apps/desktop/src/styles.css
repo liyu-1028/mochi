@@ -714,11 +714,6 @@ body {
   background: #f7e8eb;
 }
 
-/* ---- 右键上下文菜单（M1-CTX）----
-   webview 自绘，风格对齐输入条卡片。固定 160×140（窗口动态贴合角色后
-   不再等比缩放），px 取值与 CharacterMenu.tsx 的 MENU_WIDTH/MENU_HEIGHT
-   clamp 估算同源；调整任一侧都需同步另一侧。 */
-
 /* 菜单打开期间的透明交互层：铺满窗口、位于菜单之下，
    菜单外的按下/右键都由它接管并关闭菜单（CharacterMenu.tsx）。 */
 .character-menu-backdrop {
@@ -731,48 +726,54 @@ body {
 .character-menu {
   position: fixed;
   z-index: 60;
-  width: 160px;
-  padding: 5px;
-  display: flex;
-  flex-direction: column;
-  background: rgba(255, 250, 247, 0.92);
-  border: 1px solid #f3e3e7;
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(74, 63, 68, 0.2);
-  backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  background: var(--card-bg);
+  border: 1px solid white;
+  border-radius: 50%;
+  box-shadow: 0 6px 15px rgba(74, 63, 68, 0.16);
+  backdrop-filter: blur(12px);
   outline: none;
   animation: panel-pop 0.14s ease-out;
 }
 
-.character-menu__divider {
-  height: 1px;
-  margin: 3px 5px;
-  background: #f3e3e7;
+.character-menu__label {
+  width: 44%;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #f3e3e7;
+  color: var(--ink);
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  text-wrap: balance;
 }
 
 .character-menu__item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 7px 10px;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 24%;
+  aspect-ratio: 1;
+  padding: 0;
   border: none;
-  border-radius: 8px;
+  border-radius: 50%;
   background: transparent;
-  font-size: 13px;
   color: var(--ink);
-  text-align: left;
   cursor: pointer;
+  transition:
+    background 120ms,
+    color 120ms;
 }
 
 .character-menu__item:hover,
 .character-menu__item--focused {
-  background: #f7e8eb;
-}
-
-.character-menu__icon {
-  width: 16px;
-  text-align: center;
+  color: #80384b;
+  background: var(--mochi-pink);
 }
 
 /* ---- 连接状态 ---- */
