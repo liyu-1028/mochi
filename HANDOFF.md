@@ -21,7 +21,7 @@
 | `5639a53`、`d06764d`            | [系统感知](apps/desktop/src-tauri/src/focus.rs)、[权限与配置](docs/specs/config-format.md)。自然待机和自主选择默认开启，系统感知及移动需单独授权。自主陪伴设置仅在本机保存，不参与配置迁移。              |
 | `6e76ffa`、`3031830`、`3e977f2` | 径向菜单、[VRM 驱动](apps/desktop/src/character/vrm/driver.ts)、触碰与[文件拖放反馈](apps/desktop/src/character/fileReflex.ts)。文件反馈仅在原生开发模式启用，只用扩展名分类。                            |
 | `cca299c`                       | [本地决策](apps/desktop/src/brain/useAutonomy.ts)选择目标，[移动执行](apps/desktop/src/brain/roaming.ts)逐帧检查边界，[空间规划](apps/desktop/src/brain/space.ts)计算避让与落点。                         |
-| `a13e136`、`e0ea4b3`            | [原生测试入口](apps/desktop/scripts/native-smoke.mjs)、[重构计划](docs/specs/embodied-refactor-plan.md)与[功能清单](docs/feature-list.md)。                                                               |
+| `a13e136`、`e0ea4b3`            | [原生测试入口](apps/desktop/scripts/native-smoke.mjs)与[功能清单](docs/feature-list.md)。                                                                                                                 |
 
 ## 验证记录
 
@@ -41,4 +41,4 @@ pnpm typecheck && pnpm lint && pnpm test
 1. **确认拖动结束信号。** [VrmStage](apps/desktop/src/components/VrmStage.tsx) 命中角色后调用 `startDragging()`。先实测快速松手、长按拖动和移出窗口松手，核对原生移动事件及指针抬起事件。现有长按计时不能直接代表拖动结束。
 2. **加入惯性和落地缓冲。** 复用 [活动范围计算](apps/desktop/src/brain/activityArea.ts)。保持用户手动定位优先，自动续移需要移动授权，整窗含底部输入区不得越界。重拖、撤权或进入专注时停止。覆盖边角、快速反向、空间不足和负坐标屏幕。
 3. **处理显示器断开。** 当前检测到屏幕变化会停止移动。下一步验证撤屏后的窗口可见性，区分撤屏与用户主动把角色拖出范围，避免错误回弹。补充实际双屏断开和重新连接测试。
-4. **补齐阶段验收。** 对照[执行计划](docs/specs/embodied-refactor-plan.md)复测原生拖放和跨应用避让。停稳后目前不会持续跟随目标窗口。后续文件分析需用户确认，普通待机继续走本地决策。
+4. **补齐阶段验收。** 复测原生拖放和跨应用避让（上一轮执行计划已删除，验收条件见 `git show 24b0d6a:docs/specs/embodied-refactor-plan.md`）。停稳后目前不会持续跟随目标窗口。后续文件分析需用户确认，普通待机继续走本地决策。
