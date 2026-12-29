@@ -38,9 +38,11 @@ export function createUpperBody(humanoid: VRM["humanoid"]) {
   const chest = overlay(humanoid, "chest");
   const head = overlay(humanoid, "head");
   const neck = overlay(humanoid, "neck");
+  const leftShoulder = overlay(humanoid, "leftShoulder");
+  const rightShoulder = overlay(humanoid, "rightShoulder");
   const left = overlay(humanoid, "leftUpperArm");
   const right = overlay(humanoid, "rightUpperArm");
-  const bones = [spine, chest, head, neck, left, right];
+  const bones = [spine, chest, head, neck, leftShoulder, rightShoulder, left, right];
   let pose: CuePose | null = null;
   let elapsedMs = 0;
   let neckYaw = 0;
@@ -61,6 +63,8 @@ export function createUpperBody(humanoid: VRM["humanoid"]) {
       gazeX: number,
       gazeY: number,
       follow: boolean,
+      dragTiltZ = 0,
+      dragPitchX = 0,
     ) {
       elapsedMs += delta * 1000;
       if (pose && elapsedMs >= pose.durationMs) pose = null;
@@ -69,19 +73,24 @@ export function createUpperBody(humanoid: VRM["humanoid"]) {
       const weight = amount * degrees;
       const lean = (pose?.lean ?? 0) * weight;
       spine.rotate(
-        life.breath * 0.014,
+        life.breath * 0.014 + dragPitchX,
         posture.bodyY * degrees,
-        posture.bodyZ * degrees + life.sway * 0.024 + lean,
+        posture.bodyZ * degrees + life.sway * 0.024 + lean + dragTiltZ,
       );
       chest.rotate(life.breath * 0.012, 0, 0);
+      if (life.shoulderDrop > 0.001) {
+        const drop = life.shoulderDrop * 0.06;
+        leftShoulder.rotate(0, 0, -drop);
+        rightShoulder.rotate(0, 0, drop);
+      }
       if (pose) {
         left.rotate(0, 0, pose.leftArm * weight);
         right.rotate(0, 0, -pose.rightArm * weight);
       }
       head.rotate(
-        -life.breath * 0.016 + (pose?.pitch ?? 0) * weight,
-        posture.headY * degrees + (pose?.yaw ?? 0) * weight,
-        posture.headZ * degrees - life.sway * 0.01 + (pose?.tilt ?? 0) * weight,
+        -life.breath * 0.016 + life.driftPitch + (pose?.pitch ?? 0) * weight - dragPitchX * 0.35,
+        posture.headY * degrees + life.driftYaw + (pose?.yaw ?? 0) * weight,
+        posture.headZ * degrees - life.sway * 0.01 + life.driftRoll + (pose?.tilt ?? 0) * weight,
       );
       const damping = 1 - Math.exp(-delta * 5);
       neckYaw += (clamp(gazeX * 22, -14, 14) - neckYaw) * damping;

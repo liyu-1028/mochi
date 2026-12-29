@@ -25,6 +25,8 @@ export interface VrmWorld {
   readonly renderer: THREE.WebGLRenderer;
   /** 站姿包围盒（米）：按角色布局取景，resize 时保持比例与脚底锚点。 */
   frame(bounds: THREE.Box3): void;
+  /** 动态调整底部扩展余量（米，用于坐窗沿腿部悬垂或下蹲缓冲，默认 0）。 */
+  setBottomPaddingMeters(meters: number): void;
   updateView(): void;
   resetView(): void;
   dispose(): void;
@@ -69,6 +71,7 @@ export function createVrmWorld(host: HTMLElement, options: VrmViewOptions = {}):
   scene.add(key);
 
   let modelBounds: THREE.Box3 | null = null;
+  let bottomPaddingMeters = 0;
   const resize = () => {
     const w = host.clientWidth;
     const h = host.clientHeight;
@@ -96,8 +99,8 @@ export function createVrmWorld(host: HTMLElement, options: VrmViewOptions = {}):
     );
     camera.left = center.x - w / pixelsPerMeter / 2;
     camera.right = center.x + w / pixelsPerMeter / 2;
-    camera.bottom = modelBounds.min.y;
-    camera.top = modelBounds.min.y + h / pixelsPerMeter;
+    camera.bottom = modelBounds.min.y - bottomPaddingMeters;
+    camera.top = camera.bottom + h / pixelsPerMeter;
     camera.updateProjectionMatrix();
   };
   const resizeObserver = new ResizeObserver(resize);
@@ -117,6 +120,12 @@ export function createVrmWorld(host: HTMLElement, options: VrmViewOptions = {}):
         controls.update();
         controls.saveState();
       }
+      resize();
+    },
+    setBottomPaddingMeters(meters: number) {
+      const next = Math.max(0, meters);
+      if (Math.abs(next - bottomPaddingMeters) < 1e-4) return;
+      bottomPaddingMeters = next;
       resize();
     },
     updateView() {

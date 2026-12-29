@@ -13,6 +13,16 @@ import { createVrmWorld, type VrmViewOptions } from "./world";
 import { loadMotionTracks, type VrmTracks } from "./motionLoader";
 import type { VrmMotionDef } from "./motions";
 import { ProceduralLifeController } from "./proceduralLife";
+import { SkeletonInertializer } from "./inertializer";
+import {
+  evaluateAnticipationEnvelope,
+  planAnticipation,
+  type AnticipationPlan,
+} from "./anticipation";
+import { CHAIN_TIER_CONFIGS, DelayedSecondOrderScalar } from "./followThrough";
+import { PropAnchorManager, type PropId } from "./propAnchor";
+import type { BreathingModulation } from "./breathing";
+import type { KeyPoseDef } from "./poses/types";
 
 /** 逻辑像素/米：布局倒置的桥（computeCharacterLayout 吃逻辑像素尺寸） */
 export const PIXELS_PER_METER = 900;
@@ -61,6 +71,20 @@ export interface VrmDriver {
   resetSprings(): void;
   /** Imported idle_neutral becomes the looping base; null restores static rest. */
   setIdleMotion(tracks: VrmTracks | null): void;
+  /** S1：设置静态关键姿态目标（自动规划预备相位、惯性化平滑过渡与挂点道具）。 */
+  setKeyPose(pose: KeyPoseDef | null, opts?: { anticipationScale?: number }): void;
+  /** S1：手动挂载或卸载轻量 3D 骨骼挂点道具。 */
+  setProp(prop: PropId | null): void;
+  /** S1：推进挂点道具内部动画相位 [0, 1]（如翻页）。 */
+  setPropAnimPhase(phase: number): void;
+  /** S1：输入窗口拖拽速度/加速度矢量，驱动脊柱/重心弹簧滞后。 */
+  setDragPhysics(vx: number, vy: number, ax: number, ay: number, active: boolean): void;
+  /** S1：同步生理状态（精力/唤醒/认知负荷/说话），调制呼吸与眨眼节奏。 */
+  setPhysiology(mod: BreathingModulation & { cognitiveLoad?: number }): void;
+  /** S1：触发一次离散叹气（呼吸深呼气 + 塌肩）。 */
+  triggerSigh(strength?: number): void;
+  /** S1：动态调整相机底部扩展余量（米，窗沿坐姿/下蹲防裁切）。 */
+  setBottomPaddingMeters(meters: number): void;
 }
 
 export interface VrmStage {
@@ -231,6 +255,22 @@ export async function loadVrmStage(
   let faceOverride: string | null = null;
   let mouthOpen = 0;
   const life = new ProceduralLifeController();
+  const inertializer = new SkeletonInertializer(vrm.humanoid);
+  const props = new PropAnchorManager(vrm, world.scene);
+  const dragTiltSpring = new DelayedSecondOrderScalar(CHAIN_TIER_CONFIGS.torso, 0);
+  const dragPitchSpring = new DelayedSecondOrderScalar(CHAIN_TIER_CONFIGS.torso, 0);
+  const hipsNode = vrm.humanoid.getNormalizedBoneNode("hips");
+  const restHipsPos = hipsNode ? hipsNode.position.clone() : new THREE.Vector3();
+  const restHipsHeight =
+    vrm.humanoid.normalizedRestPose.hips?.position?.[1] ??
+    (restHipsPos.y > 0.2 ? restHipsPos.y : 0.908);
+  const deg2rad = Math.PI / 180;
+  const poseEuler = new THREE.Euler(0, 0, 0, "XYZ");
+
+  let activeKeyPose: KeyPoseDef | null = null;
+  let activeAnticipation: { plan: AnticipationPlan; elapsed: number } | null = null;
+  let dragTargetTiltZ = 0;
+  let dragTargetPitchX = 0;
   let naturalIdle = options.view !== "preview";
   let dozing = false;
   let drowsiness = 0;
@@ -241,6 +281,56 @@ export async function loadVrmStage(
   let fpsCap = 60;
   let disposed = false;
   let actionRequest = 0;
+
+  const applyKeyPoseFrame = (delta: number) => {
+    if (!activeKeyPose) return;
+    let antiWeight = 0;
+    let antiPlan: AnticipationPlan | null = null;
+    if (activeAnticipation) {
+      activeAnticipation.elapsed += delta;
+      if (activeAnticipation.elapsed >= activeAnticipation.plan.durationSec) {
+        activeAnticipation = null;
+        inertializer.triggerTransition();
+      } else {
+        antiPlan = activeAnticipation.plan;
+        antiWeight = evaluateAnticipationEnvelope(
+          activeAnticipation.elapsed,
+          activeAnticipation.plan.durationSec,
+        );
+      }
+    }
+
+    for (const bone of Object.values(VRMHumanBoneName)) {
+      const node = vrm.humanoid.getNormalizedBoneNode(bone);
+      if (!node) continue;
+      const targetDeg = activeKeyPose.bones[bone];
+      let rx = targetDeg ? targetDeg[0] : 0;
+      let ry = targetDeg ? targetDeg[1] : 0;
+      let rz = targetDeg ? targetDeg[2] : 0;
+      if (antiPlan && bone === "spine") {
+        // 预备相位：相对起点反向微蓄力，尚未进入主目标姿态
+        rx = antiPlan.spinePreDeltaDeg[0] * antiWeight;
+        ry = antiPlan.spinePreDeltaDeg[1] * antiWeight;
+        rz = antiPlan.spinePreDeltaDeg[2] * antiWeight;
+      }
+      if (targetDeg || (antiPlan && bone === "spine")) {
+        node.quaternion.setFromEuler(
+          poseEuler.set(rx * deg2rad, ry * deg2rad, rz * deg2rad, "XYZ"),
+        );
+      }
+    }
+    if (hipsNode) {
+      const off = activeKeyPose.hipsOffset;
+      const ox = antiPlan ? antiPlan.hipsPreDelta[0] * antiWeight : off[0];
+      const oy = antiPlan ? antiPlan.hipsPreDelta[1] * antiWeight : off[1];
+      const oz = antiPlan ? antiPlan.hipsPreDelta[2] * antiWeight : off[2];
+      hipsNode.position.set(
+        restHipsPos.x + ox * restHipsHeight,
+        restHipsPos.y + oy * restHipsHeight,
+        restHipsPos.z + oz * restHipsHeight,
+      );
+    }
+  };
 
   const gazeTarget = new THREE.Object3D();
   const gazeBase = new THREE.Vector3(0, 1.3, 3);
@@ -343,6 +433,9 @@ export async function loadVrmStage(
       mixer.uncacheAction(action.getClip());
       retiring.delete(action);
     }
+    if (activeKeyPose && !performing) {
+      applyKeyPoseFrame(delta);
+    }
     const idle = currentState === "idle" && !performing;
     life.step(delta, naturalIdle, !idle ? 0 : stanceClip === restClip ? 1 : 0.25);
     const sleepy = idle && dozing;
@@ -350,7 +443,12 @@ export async function loadVrmStage(
     if (!sleepy && drowsiness < 0.001) drowsiness = 0;
     const follow =
       !performing && !sleepy && (currentState === "idle" || currentState === "talking");
-    upperBody.apply(delta, life, posture, gazeX, gazeY, follow);
+    const dragTiltZ = dragTiltSpring.step(dragTargetTiltZ, delta);
+    const dragPitchX = dragPitchSpring.step(dragTargetPitchX, delta);
+    upperBody.apply(delta, life, posture, gazeX, gazeY, follow, dragTiltZ, dragPitchX);
+    if (activeKeyPose || inertializer.isActive()) {
+      inertializer.apply(delta);
+    }
     gazeTarget.position.copy(gazeBase);
     gazeTarget.position.x += life.gazeX;
     gazeTarget.position.y += life.gazeY;
@@ -358,10 +456,11 @@ export async function loadVrmStage(
       applyEmotionWeight(delta);
       const blink = (weights.get("happy") ?? 0) > 0.1 ? 0 : life.blink;
       em.setValue("blink", currentState === "sleeping" ? 1 : Math.max(blink, drowsiness));
-      em.setValue("aa", Math.min(1, Math.max(0, mouthOpen)));
+      em.setValue("aa", Math.min(1, Math.max(0, Math.max(mouthOpen, life.yawnOpen))));
     }
 
     vrm.update(delta);
+    props.step(delta);
     world.updateView();
     world.renderer.render(world.scene, world.camera);
     if (import.meta.env.DEV) options.onFrame?.(world.renderer.domElement);
@@ -415,8 +514,10 @@ export async function loadVrmStage(
     },
 
     setGaze(nx, ny) {
+      const shiftDeg = Math.hypot(nx - gazeX, ny - gazeY) * 38;
       gazeX = nx;
       gazeY = ny;
+      if (shiftDeg > 15) life.onGazeShift(shiftDeg);
       // 归一化 [-1,1] → 头前 2m 平面目标；y 以头部基准高度为中心
       gazeBase.set(nx * 2.2, 1.25 + ny * 1.4, 2.5);
     },
@@ -444,10 +545,13 @@ export async function loadVrmStage(
 
     setFps(fps) {
       fpsCap = fps;
+      // 省电/低帧档自动关闭高频微动与慢漂移（设计 §10 降级矩阵）
+      life.setMicroMotionEnabled(fps > 20);
     },
 
     setNaturalIdle(enabled) {
       naturalIdle = enabled;
+      if (!enabled) inertializer.reset();
     },
 
     setDozing(next) {
@@ -480,6 +584,66 @@ export async function loadVrmStage(
     resetSprings() {
       vrm.springBoneManager?.reset();
     },
+
+    setKeyPose(next, opts) {
+      if (activeKeyPose?.id === next?.id) return;
+      const fromHips = activeKeyPose?.hipsOffset ?? ([0, 0, 0] as const);
+      const fromSpine = activeKeyPose?.bones.spine ?? ([0, 0, 0] as const);
+      const toHips = next?.hipsOffset ?? ([0, 0, 0] as const);
+      const toSpine = next?.bones.spine ?? ([0, 0, 0] as const);
+
+      const plan = planAnticipation({
+        fromHipsOffset: fromHips,
+        toHipsOffset: toHips,
+        fromSpineDeg: fromSpine,
+        toSpineDeg: toSpine,
+        anticipationScale: opts?.anticipationScale,
+      });
+      activeKeyPose = next;
+      if (plan.active && next) {
+        activeAnticipation = { plan, elapsed: 0 };
+        life.triggerInhaleBoost(plan.inhaleBoost);
+      } else {
+        activeAnticipation = null;
+      }
+      inertializer.triggerTransition();
+      if (next?.prop === "book" || next?.prop === "origami") {
+        props.setProp(next.prop);
+      } else if (!next) {
+        props.setProp(null);
+      }
+    },
+
+    setProp(prop) {
+      props.setProp(prop);
+    },
+
+    setPropAnimPhase(phase) {
+      props.setAnimPhase(phase);
+    },
+
+    setDragPhysics(vx, vy, ax, ay, active) {
+      if (!active) {
+        dragTargetTiltZ = 0;
+        dragTargetPitchX = 0;
+        return;
+      }
+      // 窗口向右加速拖曳时，下半身滞后、上身向左微倾（受限在 ±0.22 rad 内）
+      dragTargetTiltZ = THREE.MathUtils.clamp(-vx * 0.00018 - ax * 0.000015, -0.22, 0.22);
+      dragTargetPitchX = THREE.MathUtils.clamp(vy * 0.00014 + ay * 0.000012, -0.18, 0.18);
+    },
+
+    setPhysiology(mod) {
+      life.setPhysiology(mod);
+    },
+
+    triggerSigh(strength) {
+      life.triggerSigh(strength);
+    },
+
+    setBottomPaddingMeters(meters) {
+      world.setBottomPaddingMeters(meters);
+    },
   };
 
   console.info(
@@ -500,6 +664,7 @@ export async function loadVrmStage(
       actionRequest += 1;
       running = false;
       world.renderer.setAnimationLoop(null);
+      props.dispose();
       mixer.stopAllAction();
       mixer.uncacheRoot(vrm.scene);
       VRMUtils.deepDispose(vrm.scene);

@@ -570,4 +570,49 @@ describe("VRM stage rendering", () => {
     expect(bones.get("leftUpperArm")!.rotation.z).toBeCloseTo(-1.4);
     stage.dispose();
   });
+
+  it("supports S1 key pose inertialization, prop anchoring, drag physics, and bottom padding", async () => {
+    const { host, frame, bones } = fixture();
+    const stage = await loadVrmStage(host, "/model.vrm");
+    stage.driver.setNaturalIdle(false);
+    frame(20);
+
+    // 切入看书姿态（带 book 挂点道具）
+    stage.driver.setKeyPose({
+      id: "read_book:loop_hold",
+      behaviorId: 45,
+      behavior: "read_book",
+      role: "loop",
+      variant: "hold_reading",
+      intent: "捧书看书",
+      readableAs: "在看书",
+      hipsOffset: [0, 0, 0],
+      bones: {
+        head: [16, 0, 2],
+        leftUpperArm: [-8, -42, -58],
+      },
+      prop: "book",
+      holdSeconds: 10,
+      source: "test",
+    });
+    for (let i = 0; i < 20; i++) frame(20);
+    expect(bones.get("head")!.rotation.x).toBeGreaterThan(0.15);
+
+    // 输入拖拽横向速度产生脊柱滞后倾角，松手后回归
+    stage.driver.setDragPhysics(900, 0, 400, 0, true);
+    for (let i = 0; i < 15; i++) frame(20);
+    expect(bones.get("spine")!.rotation.z).toBeLessThan(-0.05);
+    stage.driver.setDragPhysics(0, 0, 0, 0, false);
+    for (let i = 0; i < 40; i++) frame(20);
+    expect(Math.abs(bones.get("spine")!.rotation.z)).toBeLessThan(0.02);
+
+    // 底部悬垂余量可动态扩展
+    const camBefore = frame(20).bottom;
+    stage.driver.setBottomPaddingMeters(0.35);
+    const camAfter = frame(20).bottom;
+    expect(camAfter).toBeLessThan(camBefore - 0.3);
+
+    stage.driver.setKeyPose(null);
+    stage.dispose();
+  });
 });

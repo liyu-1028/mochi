@@ -11,6 +11,7 @@
 
 mod datadir;
 mod diagnostics;
+mod drag_motion;
 mod focus;
 mod idle;
 mod runtime;
@@ -18,7 +19,7 @@ mod selfstate;
 mod sidecar;
 
 use sidecar::SidecarState;
-use tauri::{Listener, Manager, RunEvent};
+use tauri::{Listener, Manager, RunEvent, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
 
 /// 托盘「退出 Mochi」事件：前端 emit，Rust 监听后退出（无需命令 ACL）。
@@ -43,6 +44,17 @@ pub fn run() {
         .manage(SidecarState::new())
         .manage(focus::Sampler::default())
         .manage(selfstate::SelfStateManager::default())
+        .manage(drag_motion::DragMotionTracker::default())
+        .on_window_event(|window, event| {
+            if window.label() == "character" {
+                if let WindowEvent::Moved(pos) = event {
+                    let tracker = window
+                        .app_handle()
+                        .state::<drag_motion::DragMotionTracker>();
+                    tracker.on_window_moved(window.app_handle(), pos.x, pos.y);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             runtime::get_sidecar_port,
             idle::system_idle_ms,
