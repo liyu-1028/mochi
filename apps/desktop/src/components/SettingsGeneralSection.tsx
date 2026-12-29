@@ -11,6 +11,7 @@ import { useI18n } from "../i18n";
 import type { Language } from "../i18n/strings";
 import { useSettings } from "../store/settings";
 import { AutonomySection } from "./AutonomySettings";
+import { LifeformSettings } from "./LifeformSettings";
 import { exportDiagnostics, exportSettings, importSettings } from "../api/diagnosticsClient";
 
 export function SettingsGeneralSection() {
@@ -89,6 +90,7 @@ export function SettingsGeneralSection() {
         <small className="settings__hint">{t("settings.naturalIdleHint")}</small>
       </label>
       <AutonomySection />
+      <LifeformSettings />
       <div className="settings__field settings__field--actions">
         <button
           disabled={busy}

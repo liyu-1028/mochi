@@ -16,6 +16,34 @@ pub struct Sample {
     protected: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformPerceptionCaps {
+    pub platform: String,
+    pub window_category: bool,
+    pub input_rate: bool,
+    pub audio_playback: bool,
+    pub cursor_motion: bool,
+    pub system_idle: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PerceptionQuery {
+    pub window_category: bool,
+    pub input_rate: bool,
+    pub audio_playback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PerceptionSample {
+    pub window_category: Option<String>,
+    pub input_rate_apm: Option<f64>,
+    pub audio_playing: Option<bool>,
+    pub protected: bool,
+}
+
 #[derive(Default)]
 pub struct Sampler(Mutex<Counter>);
 
@@ -23,6 +51,10 @@ pub struct Sampler(Mutex<Counter>);
 struct Counter {
     #[cfg(target_os = "macos")]
     previous: Option<(std::time::Instant, u32)>,
+    #[cfg(target_os = "macos")]
+    previous_apm: Option<(std::time::Instant, u32)>,
+    #[cfg(target_os = "windows")]
+    previous_win_tick: Option<(std::time::Instant, u32)>,
 }
 
 #[cfg(target_os = "macos")]
@@ -36,6 +68,70 @@ impl Counter {
         }
         Some(change >= 2 && u128::from(change) * 1000 >= 4 * elapsed)
     }
+
+    fn update_apm(&mut self, now: std::time::Instant, count: u32) -> Option<f64> {
+        let (last, before) = self.previous_apm.replace((now, count))?;
+        let elapsed_secs = now.saturating_duration_since(last).as_secs_f64();
+        let change = count.checked_sub(before)?;
+        if !(0.25..=10.0).contains(&elapsed_secs) {
+            return None;
+        }
+        Some((f64::from(change) / elapsed_secs) * 60.0)
+    }
+}
+
+/// 将应用标识符归类为粗粒度隐私安全类别，绝不输出窗口标题或原始包名。
+pub fn categorize_app_identifier(raw: &str) -> &'static str {
+    let id = raw.to_ascii_lowercase();
+    if id.contains("zoom")
+        || id.contains("teams")
+        || id.contains("facetime")
+        || id.contains("webex")
+        || id.contains("meeting")
+    {
+        return "meeting";
+    }
+    if id.contains("vscode")
+        || id.contains("cursor")
+        || id.contains("jetbrains")
+        || id.contains("xcode")
+        || id.contains("terminal")
+        || id.contains("iterm")
+        || id.contains("warp")
+        || id.contains("zed")
+    {
+        return "ide";
+    }
+    if id.contains("chrome")
+        || id.contains("safari")
+        || id.contains("firefox")
+        || id.contains("edge")
+        || id.contains("arc")
+        || id.contains("brave")
+    {
+        return "browser";
+    }
+    if id.contains("spotify")
+        || id.contains("music")
+        || id.contains("vlc")
+        || id.contains("iina")
+        || id.contains("quicktime")
+        || id.contains("bilibili")
+    {
+        return "media";
+    }
+    if id.contains("wechat")
+        || id.contains("weixin")
+        || id.contains("slack")
+        || id.contains("discord")
+        || id.contains("telegram")
+        || id.contains("lark")
+        || id.contains("feishu")
+        || id.contains("dingtalk")
+    {
+        return "chat";
+    }
+    "other"
 }
 
 #[cfg(target_os = "macos")]
@@ -128,6 +224,63 @@ mod platform {
         }
     }
 
+    pub(super) fn capabilities() -> super::PlatformPerceptionCaps {
+        super::PlatformPerceptionCaps {
+            platform: "macos".to_string(),
+            window_category: true,
+            input_rate: true,
+            // 暂不直接探测 CoreAudio 设备状态，保守交由降级矩阵处理
+            audio_playback: false,
+            cursor_motion: true,
+            system_idle: true,
+        }
+    }
+
+    pub(super) fn read_perception(
+        query: super::PerceptionQuery,
+        counter: &mut Counter,
+    ) -> super::PerceptionSample {
+        let bundle = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|app| app.bundleIdentifier())
+            .map(|name| name.to_string().to_ascii_lowercase());
+        if unsafe { IsSecureEventInputEnabled() } != 0 || bundle.as_deref().is_some_and(protected) {
+            counter.previous_apm = None;
+            return super::PerceptionSample {
+                protected: true,
+                ..super::PerceptionSample::default()
+            };
+        }
+        let window_category = if query.window_category {
+            bundle
+                .as_deref()
+                .map(|b| super::categorize_app_identifier(b).to_string())
+        } else {
+            None
+        };
+        let input_rate_apm = if query.input_rate {
+            // kCGEventKeyDown(10) + kCGEventLeftMouseDown(1) 聚合事件计数，不读按键内容
+            let keys = unsafe { CGEventSourceCounterForEventType(0, 10) };
+            let clicks = unsafe { CGEventSourceCounterForEventType(0, 1) };
+            counter.update_apm(std::time::Instant::now(), keys.saturating_add(clicks))
+        } else {
+            counter.previous_apm = None;
+            None
+        };
+        let audio_playing = if query.audio_playback {
+            // 聚合音频设备状态待后续接入 CoreAudio；目前返回 None 触发保守静音策略
+            None
+        } else {
+            None
+        };
+        super::PerceptionSample {
+            window_category,
+            input_rate_apm,
+            audio_playing,
+            protected: false,
+        }
+    }
+
     #[test]
     fn categorizes_only_known_apps() {
         assert!(protected("com.1password.1password"));
@@ -135,6 +288,27 @@ mod platform {
         assert!(!protected("org.example.editor"));
         assert!(meeting("us.zoom.xos"));
         assert!(!meeting("us.zoom.xos.example"));
+        assert_eq!(
+            super::categorize_app_identifier("com.microsoft.VSCode"),
+            "ide"
+        );
+        assert_eq!(
+            super::categorize_app_identifier("com.google.Chrome"),
+            "browser"
+        );
+        assert_eq!(
+            super::categorize_app_identifier("com.spotify.client"),
+            "media"
+        );
+        assert_eq!(super::categorize_app_identifier("us.zoom.xos"), "meeting");
+        assert_eq!(
+            super::categorize_app_identifier("com.tencent.xinWeChat"),
+            "chat"
+        );
+        assert_eq!(super::categorize_app_identifier("com.unknown.app"), "other");
+        let caps = capabilities();
+        assert_eq!(caps.platform, "macos");
+        assert!(caps.window_category && caps.input_rate && caps.cursor_motion && caps.system_idle);
     }
 }
 
@@ -142,9 +316,20 @@ mod platform {
 mod platform {
     use super::{Counter, Permissions, Sample};
 
+    #[repr(C)]
+    struct LastInputInfo {
+        cb_size: u32,
+        dw_time: u32,
+    }
+
     #[link(name = "shell32")]
     extern "system" {
         fn SHQueryUserNotificationState(state: *mut i32) -> i32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
     }
 
     pub(super) fn read(permissions: Permissions, _: &mut Counter) -> Sample {
@@ -157,6 +342,45 @@ mod platform {
             ..Sample::default()
         }
     }
+
+    pub(super) fn capabilities() -> super::PlatformPerceptionCaps {
+        super::PlatformPerceptionCaps {
+            platform: "windows".to_string(),
+            window_category: false,
+            input_rate: true,
+            audio_playback: false,
+            cursor_motion: true,
+            system_idle: true,
+        }
+    }
+
+    pub(super) fn read_perception(
+        query: super::PerceptionQuery,
+        counter: &mut Counter,
+    ) -> super::PerceptionSample {
+        let input_rate_apm = if query.input_rate {
+            let mut info = LastInputInfo {
+                cb_size: std::mem::size_of::<LastInputInfo>() as u32,
+                dw_time: 0,
+            };
+            if unsafe { GetLastInputInfo(&mut info) } != 0 {
+                let now = std::time::Instant::now();
+                let prev = counter.previous_win_tick.replace((now, info.dw_time));
+                prev.map(|(_, old_tick)| if info.dw_time != old_tick { 40.0 } else { 0.0 })
+            } else {
+                None
+            }
+        } else {
+            counter.previous_win_tick = None;
+            None
+        };
+        super::PerceptionSample {
+            window_category: None,
+            input_rate_apm,
+            audio_playing: None,
+            protected: false,
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -164,6 +388,44 @@ mod platform {
     pub(super) fn read(_: super::Permissions, _: &mut super::Counter) -> super::Sample {
         super::Sample::default()
     }
+
+    pub(super) fn capabilities() -> super::PlatformPerceptionCaps {
+        super::PlatformPerceptionCaps {
+            platform: std::env::consts::OS.to_string(),
+            window_category: false,
+            input_rate: false,
+            audio_playback: false,
+            cursor_motion: true,
+            system_idle: false,
+        }
+    }
+
+    pub(super) fn read_perception(
+        _: super::PerceptionQuery,
+        _: &mut super::Counter,
+    ) -> super::PerceptionSample {
+        super::PerceptionSample::default()
+    }
+}
+
+#[tauri::command]
+pub fn perception_capabilities() -> PlatformPerceptionCaps {
+    platform::capabilities()
+}
+
+#[tauri::command]
+pub fn sample_perception(
+    window: tauri::Window,
+    sampler: tauri::State<'_, Sampler>,
+    query: PerceptionQuery,
+) -> PerceptionSample {
+    if window.label() != "character" {
+        return PerceptionSample::default();
+    }
+    let Ok(mut counter) = sampler.0.lock() else {
+        return PerceptionSample::default();
+    };
+    platform::read_perception(query, &mut counter)
 }
 
 #[tauri::command]

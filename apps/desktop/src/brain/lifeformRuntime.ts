@@ -1,0 +1,489 @@
+/**
+ * lifeformRuntime —— MVL 具身生命体本地协调运行时（S3-3/S3-4/S3-5）。
+ *
+ * 串联全部无 LLM 确定性本地能力：
+ * - 启动加载 Rust `selfstate` 并运行离线有界模拟；
+ * - 1 Hz 自主决策（需求 + 快慢情绪 + 承诺/习惯化 + 拒绝边界）与行为状态机；
+ * - 五阶段交互反应链（察觉 ≤100ms → 反射姿态/微声 → 评价/关系更新 → 恢复 → 回归）；
+ * - 节流持久化（每 8s 批量保存主体，离散高显著事件即时追加 JSONL）+ 会话自动记录。
+ */
+import {
+  createDefaultSelfState,
+  selfStateApi,
+  type PerceptionPermissions,
+  type PersonalitySliders,
+  type SelfState,
+  type SelfStateClient,
+  type SelfStateEvent,
+} from "../api/selfStateClient";
+import type { KeyPoseDef } from "../character/vrm/poses/types";
+import type { PropId } from "../character/vrm/propAnchor";
+import type { TouchZone } from "../character/reflexRules";
+import { microAudio, type MicroAudioPlayer, type MicroSoundKind } from "../character/microAudio";
+import { appraiseEvent } from "./appraisal";
+import { BehaviorStateMachine, MVL_BEHAVIORS, type BehaviorId } from "./behaviorGraph";
+import { EmotionField, type EmotionSample } from "./emotionField";
+import { LifeformUtilityDecider } from "./lifeformDecider";
+import { simulateOfflinePeriod, type OfflineSimulationResult } from "./offlineSim";
+import { applySliderChange, resetPersonalityState, resolveEffectiveParams } from "./personality";
+import { advanceProjects, describeProjectProgress, ensureDefaultProjects } from "./projectStack";
+import { relationTierWord, updateRelation } from "./relationModel";
+import { SessionRecorder } from "./sessionRecorder";
+
+export interface LifeformFrameState {
+  behavior: BehaviorId;
+  activityWord: string;
+  pose: KeyPoseDef | null;
+  prop: PropId | null;
+  propAnimPhase: number;
+  emotion: EmotionSample;
+  baselinePleasure: number;
+  energyNorm: number;
+  dozing: boolean;
+  refusing: "none" | "tired" | "annoyed";
+  projectSummary: string;
+  relationTier: string;
+  offlineSummary: string | null;
+  microAudioEnabled: boolean;
+  visualEmotesEnabled: boolean;
+}
+
+export interface LifeformRuntimeOptions {
+  store?: SelfStateClient;
+  audio?: MicroAudioPlayer;
+  now?: () => number;
+  random?: () => number;
+}
+
+const SAVE_THROTTLE_MS = 8000;
+const POKE_WINDOW_MS = 12_000;
+const ANNOYED_REFUSAL_MS = 45_000;
+
+export class LifeformRuntime {
+  private readonly store: SelfStateClient;
+  private readonly audio: MicroAudioPlayer;
+  private readonly nowFn: () => number;
+  private readonly random: () => number;
+
+  private state: SelfState;
+  private emotionField: EmotionField;
+  private decider: LifeformUtilityDecider;
+  private machine: BehaviorStateMachine;
+  private recorder: SessionRecorder;
+
+  private hydrated = false;
+  private dirty = false;
+  private lastSavedAt = 0;
+  private eventSeq = 0;
+  private offlineSummary: string | null = null;
+  private lastEmotion: EmotionSample;
+
+  // 五阶段反应链控制状态
+  private reflexLockUntilMs = 0;
+  private pokeTimestamps: number[] = [];
+  private annoyedRefusalUntilMs = 0;
+  private draggingActive = false;
+  private prevBehaviorForSound: BehaviorId = "stand_idle";
+  private lastPageSoundAt = 0;
+
+  // 本地 UI 偏好（微声默认开启、视觉微符号默认开启）
+  private microAudioEnabled = true;
+  private visualEmotesEnabled = true;
+  private externalAudioPlaying: boolean | null = null;
+  private currentFocused = false;
+
+  constructor(opts: LifeformRuntimeOptions = {}) {
+    this.store = opts.store ?? selfStateApi;
+    this.audio = opts.audio ?? microAudio;
+    this.nowFn = opts.now ?? Date.now;
+    this.random = opts.random ?? Math.random;
+
+    const t0 = this.nowFn();
+    this.state = createDefaultSelfState(t0);
+    this.state.projects = ensureDefaultProjects(this.state.projects, t0);
+    const eff = resolveEffectiveParams(this.state.personality);
+    this.emotionField = new EmotionField(eff, this.state.mood.slow);
+    this.decider = new LifeformUtilityDecider(t0, this.random);
+    this.machine = new BehaviorStateMachine(this.random);
+    this.recorder = new SessionRecorder(t0, 0);
+    this.lastEmotion = this.emotionField.sample();
+  }
+
+  get currentState(): SelfState {
+    return this.state;
+  }
+
+  get isHydrated(): boolean {
+    return this.hydrated;
+  }
+
+  /** 启动时从 Rust selfstate 加载并运行离线有界模拟。 */
+  async hydrate(): Promise<OfflineSimulationResult> {
+    const nowMs = this.nowFn();
+    const loaded = await this.store.load();
+    const sim = simulateOfflinePeriod(loaded.state, nowMs, loaded.state.sessionCount + 1);
+    sim.state.sessionCount += 1;
+    this.state = sim.state;
+    this.offlineSummary = sim.summary;
+
+    const eff = resolveEffectiveParams(this.state.personality);
+    this.emotionField = new EmotionField(eff, this.state.mood.slow);
+    this.decider = new LifeformUtilityDecider(nowMs, this.random);
+    this.recorder = new SessionRecorder(nowMs, sim.offlineMs);
+    this.lastEmotion = this.emotionField.sample();
+    this.hydrated = true;
+    this.dirty = true;
+    await this.flushSave(nowMs, true);
+    return sim;
+  }
+
+  setPreferences(prefs: { microAudioEnabled?: boolean; visualEmotesEnabled?: boolean }): void {
+    if (prefs.microAudioEnabled != null) this.microAudioEnabled = prefs.microAudioEnabled;
+    if (prefs.visualEmotesEnabled != null) this.visualEmotesEnabled = prefs.visualEmotesEnabled;
+  }
+
+  /** 运行时更新并持久化感知授权开关，写入溯源事件。 */
+  async updatePermissions(patch: Partial<PerceptionPermissions>): Promise<SelfState> {
+    const nowMs = this.nowFn();
+    this.state = {
+      ...this.state,
+      permissions: { ...this.state.permissions, ...patch },
+      updatedAtMs: nowMs,
+    };
+    this.dirty = true;
+    await this.appendTrace({
+      tsMs: nowMs,
+      kind: "permission_change",
+      source: "settings",
+      rule: "user_toggle",
+      summary: `更新感知授权：${JSON.stringify(patch)}`,
+      delta: patch,
+    });
+    await this.flushSave(nowMs, true);
+    return this.state;
+  }
+
+  /** 运行时更新人格滑块（重置对应漂移）并立即刷新情绪场参数。 */
+  async updatePersonalitySliders(patch: Partial<PersonalitySliders>): Promise<SelfState> {
+    const nowMs = this.nowFn();
+    this.state = {
+      ...this.state,
+      personality: applySliderChange(this.state.personality, patch),
+      updatedAtMs: nowMs,
+    };
+    this.emotionField.setPersonality(resolveEffectiveParams(this.state.personality));
+    this.dirty = true;
+    await this.flushSave(nowMs, true);
+    return this.state;
+  }
+
+  async resetPersonality(): Promise<SelfState> {
+    const nowMs = this.nowFn();
+    this.state = {
+      ...this.state,
+      personality: resetPersonalityState(),
+      updatedAtMs: nowMs,
+    };
+    this.emotionField.setPersonality(resolveEffectiveParams(this.state.personality));
+    this.dirty = true;
+    await this.flushSave(nowMs, true);
+    return this.state;
+  }
+
+  /** 五阶段交互反应链：轻抚头顶或戳击（察觉 ≤100ms → 反射 → 评价 → 恢复 → 回归）。 */
+  onTouch(zone: TouchZone, repeated: boolean, nowMs = this.nowFn()): void {
+    this.audio.unlock();
+    const rolled = this.recorder.recordInteraction(nowMs);
+    if (rolled) void this.store.appendEvent(this.recorder.toSelfStateEvent(rolled));
+
+    const busyWithProject = this.machine.behavior === "read_book";
+
+    if (zone === "Head" && !repeated) {
+      // 阶段 1 & 2：立刻切入抚头反应姿态 + 轻哼微声
+      this.machine.hardInterrupt("petted");
+      this.reflexLockUntilMs = nowMs + 1800;
+      this.playSound("pet", nowMs);
+
+      // 阶段 3：评价 + 关系更新 + 若处于赌气拒绝则安抚修复
+      const wasAnnoyed = nowMs < this.annoyedRefusalUntilMs;
+      const outcome = appraiseEvent("pet_head", {
+        relation: this.state.relation,
+        energy: this.state.needs.energy,
+        busyWithProject,
+      });
+      this.emotionField.applyPerturbation({
+        ...outcome,
+        source: "touch",
+        tsMs: nowMs,
+      });
+      const rel = updateRelation(
+        this.state.relation,
+        wasAnnoyed ? "repair_soothe" : "pet_head",
+        nowMs,
+      );
+      this.state.relation = rel.relation;
+      if (rel.clearsAnnoyedRefusal) {
+        this.annoyedRefusalUntilMs = 0;
+        this.pokeTimestamps = [];
+      }
+      this.state.needs.social = Math.max(0, this.state.needs.social - 14);
+      this.dirty = true;
+      void this.appendTrace({
+        tsMs: nowMs,
+        kind: "episode",
+        source: "touch",
+        rule: rel.rule,
+        summary: wasAnnoyed ? "轻抚安抚后心情和好" : outcome.summary,
+        delta: rel.delta,
+      });
+      return;
+    }
+
+    // 戳击反应链（脸/身体/连续轻戳）
+    this.pokeTimestamps = [
+      ...this.pokeTimestamps.filter((t) => nowMs - t <= POKE_WINDOW_MS),
+      nowMs,
+    ];
+    const pokeCount = Math.max(this.pokeTimestamps.length, repeated ? 3 : 1);
+
+    this.machine.hardInterrupt("poked");
+    this.reflexLockUntilMs = nowMs + 1100;
+    this.playSound("poke", nowMs);
+
+    const outcome = appraiseEvent("poke", {
+      relation: this.state.relation,
+      energy: this.state.needs.energy,
+      busyWithProject,
+      repeatCount: pokeCount,
+    });
+    this.emotionField.applyPerturbation({ ...outcome, source: "touch", tsMs: nowMs });
+    const rel = updateRelation(
+      this.state.relation,
+      pokeCount >= 3 ? "poke_repeated" : "poke_single",
+      nowMs,
+    );
+    this.state.relation = rel.relation;
+
+    if (pokeCount >= 3 || (busyWithProject && pokeCount >= 2)) {
+      this.annoyedRefusalUntilMs = nowMs + ANNOYED_REFUSAL_MS;
+      this.playSound("sigh", nowMs);
+    }
+    this.dirty = true;
+    void this.appendTrace({
+      tsMs: nowMs,
+      kind: "episode",
+      source: "touch",
+      rule: outcome.rule,
+      summary: outcome.summary,
+      delta: rel.delta,
+    });
+  }
+
+  /** 原生拖拽物理通道回调（来自 Rust `mochi:window-motion`）。 */
+  onDragMotion(dragging: boolean, ended: boolean, nowMs = this.nowFn()): void {
+    if (dragging && !this.draggingActive) {
+      this.draggingActive = true;
+      this.machine.hardInterrupt("drag_dangle");
+      this.reflexLockUntilMs = nowMs + 60_000;
+      const outcome = appraiseEvent("drag_start", {
+        relation: this.state.relation,
+        energy: this.state.needs.energy,
+      });
+      this.emotionField.applyPerturbation({ ...outcome, source: "drag", tsMs: nowMs });
+    } else if (ended && this.draggingActive) {
+      this.draggingActive = false;
+      this.machine.hardInterrupt("land_cushion");
+      this.reflexLockUntilMs = nowMs + 550;
+      this.playSound("land", nowMs);
+      const outcome = appraiseEvent("drag_land", {
+        relation: this.state.relation,
+        energy: this.state.needs.energy,
+      });
+      this.emotionField.applyPerturbation({ ...outcome, source: "drag", tsMs: nowMs });
+    }
+  }
+
+  /** 1 Hz 自主决策与状态积分步进（纯本地，不依赖服务端）。 */
+  stepDecision(input: {
+    nowMs?: number;
+    hour?: number;
+    focused: boolean;
+    idleMs: number | null;
+    cursorNovelty: boolean;
+    externalAudioPlaying?: boolean | null;
+  }): LifeformFrameState {
+    const nowMs = input.nowMs ?? this.nowFn();
+    const hour = input.hour ?? new Date(nowMs).getHours();
+    this.currentFocused = input.focused;
+    if (input.externalAudioPlaying !== undefined) {
+      this.externalAudioPlaying = input.externalAudioPlaying;
+    }
+
+    const effParams = resolveEffectiveParams(this.state.personality);
+    this.lastEmotion = this.emotionField.step(1);
+    this.state.mood = { fast: this.lastEmotion.fast, slow: this.lastEmotion.slow };
+    this.state.lastSeenAtMs = nowMs;
+
+    // 仅在看书循环态推进看书进度
+    if (this.machine.behavior === "read_book" && this.machine.currentPhase === "loop") {
+      const projRes = advanceProjects(this.state.projects, "read_book", 1, nowMs);
+      this.state.projects = projRes.projects;
+      if (projRes.completedNow) {
+        this.dirty = true;
+        void this.appendTrace({
+          tsMs: nowMs,
+          kind: "episode",
+          source: "project",
+          rule: "book_completed",
+          summary: `读完了一本书（累计 ${projRes.completedNow.completedCount} 本）`,
+        });
+      }
+    } else {
+      const projRes = advanceProjects(this.state.projects, null, 1, nowMs);
+      this.state.projects = projRes.projects;
+    }
+
+    // 交互反射锁定期结束后再交回 Utility AI 自主决策（阶段 4/5 恢复与回归）
+    if (!this.draggingActive && nowMs >= this.reflexLockUntilMs) {
+      const recentPokes = this.pokeTimestamps.filter((t) => nowMs - t <= POKE_WINDOW_MS).length;
+      const decision = this.decider.step({
+        nowMs,
+        hour,
+        focused: input.focused,
+        idleMs: this.state.permissions.systemIdle ? input.idleMs : null,
+        cursorNovelty: this.state.permissions.cursorMotion ? input.cursorNovelty : false,
+        interacted: false,
+        recentPokeCount: recentPokes,
+        annoyedRefusalRemainingMs: Math.max(0, this.annoyedRefusalUntilMs - nowMs),
+        needs: this.state.needs,
+        mood: this.lastEmotion.pad,
+        personality: effParams,
+        relation: this.state.relation,
+        projects: this.state.projects,
+      });
+
+      this.state.needs = decision.needs;
+      if (decision.switched || this.machine.behavior !== decision.chosen) {
+        this.machine.transitionTo(decision.chosen);
+        const rolled = this.recorder.recordBehavior(decision.chosen, nowMs);
+        if (rolled) void this.store.appendEvent(this.recorder.toSelfStateEvent(rolled));
+        if (decision.reason) {
+          this.dirty = true;
+          void this.appendTrace({
+            tsMs: nowMs,
+            kind: "trace",
+            source: "utility",
+            rule: "behavior_switch",
+            summary: decision.reason,
+          });
+        }
+      }
+    }
+
+    // 统计当前行为累计时长并按节流保存
+    const curBeh = this.machine.behavior;
+    const prevStat = this.state.behaviorStats[curBeh] ?? {
+      recentCount: 0,
+      totalSeconds: 0,
+      lastPlayedMs: null,
+    };
+    this.state.behaviorStats[curBeh] = {
+      recentCount: prevStat.recentCount + (curBeh !== this.prevBehaviorForSound ? 1 : 0),
+      totalSeconds: Number((prevStat.totalSeconds + 1).toFixed(1)),
+      lastPlayedMs: nowMs,
+    };
+    this.prevBehaviorForSound = curBeh;
+    this.dirty = true;
+    void this.flushSave(nowMs, false);
+
+    return this.snapshot();
+  }
+
+  /** 每帧高频步进（60/30 FPS）：推进姿态变体、翻页相位与情绪微衰减。 */
+  stepFrame(dtSec: number, nowMs = this.nowFn()): LifeformFrameState {
+    const snap = this.machine.step(dtSec * 1000);
+    if (
+      snap.behavior === "read_book" &&
+      snap.propAnimPhase > 0.1 &&
+      nowMs - this.lastPageSoundAt > 5000
+    ) {
+      this.lastPageSoundAt = nowMs;
+      this.playSound("page_turn", nowMs);
+    }
+    this.lastEmotion = this.emotionField.step(dtSec);
+    return this.buildFrameState(snap);
+  }
+
+  snapshot(): LifeformFrameState {
+    return this.buildFrameState(this.machine.step(0));
+  }
+
+  /** 退出应用前强制刷盘主体状态与当前会话摘要。 */
+  async shutdown(): Promise<void> {
+    const nowMs = this.nowFn();
+    const summary = this.recorder.flush(nowMs);
+    await this.store.appendEvent(this.recorder.toSelfStateEvent(summary)).catch(() => undefined);
+    await this.flushSave(nowMs, true);
+  }
+
+  private buildFrameState(snap: ReturnType<BehaviorStateMachine["step"]>): LifeformFrameState {
+    const eff = resolveEffectiveParams(this.state.personality);
+    const book = this.state.projects.find((p) => p.id === "read_book");
+    const refusing: LifeformFrameState["refusing"] =
+      snap.behavior === "refuse_tired"
+        ? "tired"
+        : snap.behavior === "refuse_annoyed"
+          ? "annoyed"
+          : "none";
+    return {
+      behavior: snap.behavior,
+      activityWord: MVL_BEHAVIORS[snap.behavior].activityWord,
+      pose: snap.pose,
+      prop: snap.prop,
+      propAnimPhase: snap.propAnimPhase,
+      emotion: this.lastEmotion,
+      baselinePleasure: eff.baselinePleasure,
+      energyNorm: this.state.needs.energy / 100,
+      dozing: snap.behavior === "doze" || snap.behavior === "refuse_tired",
+      refusing,
+      projectSummary: describeProjectProgress(book),
+      relationTier: relationTierWord(this.state.relation),
+      offlineSummary: this.offlineSummary,
+      microAudioEnabled: this.microAudioEnabled,
+      visualEmotesEnabled: this.visualEmotesEnabled,
+    };
+  }
+
+  private playSound(kind: MicroSoundKind, nowMs: number): void {
+    this.audio.play(
+      kind,
+      {
+        enabled: this.microAudioEnabled,
+        focused: this.currentFocused,
+        audioPlaybackPermitted: this.state.permissions.audioPlayback,
+        externalAudioPlaying: this.externalAudioPlaying,
+      },
+      nowMs,
+    );
+  }
+
+  private async appendTrace(evt: Omit<SelfStateEvent, "id">): Promise<void> {
+    this.eventSeq += 1;
+    await this.store
+      .appendEvent({
+        id: `evt-${evt.tsMs}-${this.eventSeq}`,
+        ...evt,
+      })
+      .catch(() => undefined);
+  }
+
+  private async flushSave(nowMs: number, force: boolean): Promise<void> {
+    if (!this.dirty) return;
+    if (!force && nowMs - this.lastSavedAt < SAVE_THROTTLE_MS) return;
+    this.dirty = false;
+    this.lastSavedAt = nowMs;
+    await this.store.save(this.state).catch(() => {
+      this.dirty = true;
+    });
+  }
+}

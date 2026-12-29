@@ -7,6 +7,8 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { LOCOMOTION_ACTIONS, type CuePose, type LocomotionActionId } from "@mochi/protocol";
 import { loadVrmStage, type VrmStage as VrmStageHandle } from "../character/vrm/driver";
 import { pickImportedIdleMotion } from "../character/vrm/motions";
@@ -66,6 +68,8 @@ import { scheduleReplyCue, useReplyCueScheduler } from "../hooks/useReplyCueSche
 import { useSettings } from "../store/settings";
 import { useAutonomy } from "../brain/useAutonomy";
 import { focusGuard } from "../brain/focusGuard";
+import { LifeformRuntime } from "../brain/lifeformRuntime";
+import { EVENT_LIFEFORM_PREFS_CHANGED } from "./LifeformSettings";
 import { CharacterBadge } from "./CharacterBadge";
 
 /** 本地冒烟检查读取最近播放的动作和回复事件。 */
@@ -167,6 +171,113 @@ export function VrmStage({
     directorCtxRef,
     userMotionsRef,
   );
+  // S3 MVL 具身生命体本地运行时（无 LLM / 无动作包独立运行）
+  const lifeformRef = useRef<LifeformRuntime | null>(null);
+  const lifeformActiveRef = useRef(false);
+  useEffect(() => {
+    if (!ready) return;
+    const rt = new LifeformRuntime();
+    lifeformRef.current = rt;
+    let alive = true;
+    void rt.hydrate().catch(() => undefined);
+
+    let lastCursor = getCursor();
+    const timer = window.setInterval(async () => {
+      if (!alive) return;
+      const perms = rt.currentState.permissions;
+      let idleMs: number | null = null;
+      let externalAudioPlaying: boolean | null = null;
+      if (isTauri() && !document.hidden && !focusGuard.getState().protected) {
+        if (perms.systemIdle) {
+          idleMs = await invoke<number | null>("system_idle_ms").catch(() => null);
+        }
+        if (perms.windowCategory || perms.inputRate || perms.audioPlayback) {
+          const sample = await invoke<{ audioPlaying: boolean | null }>("sample_perception", {
+            query: {
+              windowCategory: perms.windowCategory,
+              inputRate: perms.inputRate,
+              audioPlayback: perms.audioPlayback,
+            },
+          }).catch(() => null);
+          externalAudioPlaying = sample?.audioPlaying ?? null;
+        }
+      }
+      if (!alive) return;
+      const cur = getCursor();
+      const cursorNovelty =
+        perms.cursorMotion &&
+        cur.fresh &&
+        lastCursor.fresh &&
+        Math.hypot(cur.x - lastCursor.x, cur.y - lastCursor.y) > 90;
+      lastCursor = cur;
+      const snap = rt.stepDecision({
+        focused: focusGuard.getState().active,
+        idleMs,
+        cursorNovelty,
+        externalAudioPlaying,
+      });
+      if (import.meta.env.DEV) {
+        (window as unknown as Record<string, unknown>).__mochiLifeform = {
+          behavior: snap.behavior,
+          activity: snap.activityWord,
+          mood: snap.emotion.moodWord,
+          refusing: snap.refusing,
+          project: snap.projectSummary,
+          relation: snap.relationTier,
+          needs: rt.currentState.needs,
+          offlineSummary: snap.offlineSummary,
+        };
+      }
+    }, 1000);
+
+    // 跨平台原生拖拽速度/加速度推流（Rust drag_motion.rs）与设置广播监听
+    const unlisteners: Array<() => void> = [];
+    if (isTauri()) {
+      void listen<{
+        vx: number;
+        vy: number;
+        ax: number;
+        ay: number;
+        dragging: boolean;
+        ended: boolean;
+      }>("mochi:window-motion", ({ payload }) => {
+        if (!alive) return;
+        stageRef.current?.driver.setDragPhysics(
+          payload.vx,
+          payload.vy,
+          payload.ax,
+          payload.ay,
+          payload.dragging,
+        );
+        rt.onDragMotion(payload.dragging, payload.ended);
+      }).then((fn) => unlisteners.push(fn));
+
+      void listen<{
+        permissions?: Partial<typeof rt.currentState.permissions>;
+        sliders?: Partial<typeof rt.currentState.personality.sliders>;
+        microAudioEnabled?: boolean;
+        visualEmotesEnabled?: boolean;
+      }>(EVENT_LIFEFORM_PREFS_CHANGED, ({ payload }) => {
+        if (!alive) return;
+        if (payload.permissions) void rt.updatePermissions(payload.permissions);
+        if (payload.sliders) void rt.updatePersonalitySliders(payload.sliders);
+        rt.setPreferences({
+          microAudioEnabled: payload.microAudioEnabled,
+          visualEmotesEnabled: payload.visualEmotesEnabled,
+        });
+      }).then((fn) => unlisteners.push(fn));
+    }
+
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      for (const un of unlisteners) un();
+      void rt.shutdown().catch(() => undefined);
+      lifeformRef.current = null;
+      if (import.meta.env.DEV)
+        delete (window as unknown as Record<string, unknown>).__mochiLifeform;
+    };
+  }, [ready]);
   const idleRequestRef = useRef(0);
   const idleKeyRef = useRef<string | null>(null);
   const syncImportedIdle = (stage: VrmStageHandle, force = false) => {
@@ -605,6 +716,32 @@ export function VrmStage({
       driver.setDozing(dozing);
       driver.setFps(effectiveFps(dozing ? 15 : baseFps, powerLevelRef.current));
       const bodyAction = activeOn(directorRef.current, "body");
+      const lf = lifeformRef.current;
+      const canDriveLifeform =
+        lf !== null &&
+        naturalIdle &&
+        !context.decorationsPaused &&
+        effectiveState === "idle" &&
+        bodyAction === null &&
+        !occupied;
+      if (canDriveLifeform) {
+        const snap = lf.stepFrame(deltaMs / 1000, now);
+        driver.setKeyPose(snap.pose);
+        driver.setPropAnimPhase(snap.propAnimPhase);
+        driver.setEmotionSample(snap.emotion, snap.baselinePleasure);
+        driver.setVisualEmotesEnabled(snap.visualEmotesEnabled);
+        driver.setPhysiology({
+          energy: snap.energyNorm,
+          arousal: snap.emotion.pad.a,
+          speaking: false,
+        });
+        driver.setDozing(dozing || snap.dozing);
+        lifeformActiveRef.current = true;
+      } else if (lifeformActiveRef.current) {
+        driver.setKeyPose(null);
+        driver.setEmotionSample(null);
+        lifeformActiveRef.current = false;
+      }
       if (bodyAction === null && bodyHandledRef.current !== null) {
         bodyHandledRef.current = null;
         actionRequestRef.current += 1;
@@ -695,7 +832,7 @@ export function VrmStage({
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [ready, ttsPlaying, effectiveState, powerSave, naturalIdle, currentGoal]);
+  }, [ready, ttsPlaying, effectiveState, powerSave, naturalIdle, currentGoal, occupied]);
 
   // 闲置轮换池
   const idleSinceRef = useRef(Date.now());
@@ -733,7 +870,9 @@ export function VrmStage({
     if (!zone) return;
     const nowMs = Date.now();
     tapsRef.current = [...tapsRef.current.filter((t) => nowMs - t <= TAP_WINDOW_MS), nowMs];
-    submitReflexes(touchCues(zone, isRepeatTap(tapsRef.current, nowMs), nowMs));
+    const repeated = isRepeatTap(tapsRef.current, nowMs);
+    lifeformRef.current?.onTouch(zone, repeated, nowMs);
+    submitReflexes(touchCues(zone, repeated, nowMs));
     onActivate?.();
   };
   const handlePointerDown = (e: ReactMouseEvent) => {

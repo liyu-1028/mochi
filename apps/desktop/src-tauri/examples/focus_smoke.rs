@@ -93,6 +93,8 @@ fn main() {
             focus::sample_focus,
             focus::focus_platform,
             focus::foreground_bounds,
+            focus::perception_capabilities,
+            focus::sample_perception,
         ])
         .setup(|_app| {
             #[cfg(target_os = "macos")]
