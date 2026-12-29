@@ -14,6 +14,7 @@ mod diagnostics;
 mod focus;
 mod idle;
 mod runtime;
+mod selfstate;
 mod sidecar;
 
 use sidecar::SidecarState;
@@ -41,6 +42,7 @@ pub fn run() {
         )
         .manage(SidecarState::new())
         .manage(focus::Sampler::default())
+        .manage(selfstate::SelfStateManager::default())
         .invoke_handler(tauri::generate_handler![
             runtime::get_sidecar_port,
             idle::system_idle_ms,
@@ -50,6 +52,14 @@ pub fn run() {
             diagnostics::export_diagnostics,
             diagnostics::write_text_file,
             diagnostics::read_text_file,
+            selfstate::selfstate_load,
+            selfstate::selfstate_save,
+            selfstate::selfstate_append_event,
+            selfstate::selfstate_recent_events,
+            selfstate::selfstate_export_json,
+            selfstate::selfstate_reset,
+            selfstate::selfstate_clear_memories,
+            selfstate::selfstate_health,
         ])
         .setup(|app| {
             // 托盘「退出 Mochi」：前端 emit 事件（无命令 ACL 负担，ADR-0001）
