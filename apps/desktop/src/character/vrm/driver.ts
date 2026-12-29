@@ -23,6 +23,10 @@ import { CHAIN_TIER_CONFIGS, DelayedSecondOrderScalar } from "./followThrough";
 import { PropAnchorManager, type PropId } from "./propAnchor";
 import type { BreathingModulation } from "./breathing";
 import type { KeyPoseDef } from "./poses/types";
+import { ExpressionDriver } from "./expressionDriver";
+import type { ExpressionCapability } from "./expressionProber";
+import { VisualEmoteOverlay } from "./visualEmotes";
+import type { EmotionSample } from "../../brain/emotionField";
 
 /** 逻辑像素/米：布局倒置的桥（computeCharacterLayout 吃逻辑像素尺寸） */
 export const PIXELS_PER_METER = 900;
@@ -85,6 +89,14 @@ export interface VrmDriver {
   triggerSigh(strength?: number): void;
   /** S1：动态调整相机底部扩展余量（米，窗沿坐姿/下蹲防裁切）。 */
   setBottomPaddingMeters(meters: number): void;
+  /** S2：输入连续情绪场样本（激活 L1/L0 双轨表情驱动与视觉补偿；传 null 退回旧兼容情绪路径）。 */
+  setEmotionSample(sample: EmotionSample | null, baselinePleasure?: number): void;
+  /** S2：设置说话音高/重音增量 [0, 1]（音高峰值微幅加强眉毛表现）。 */
+  setPitchAccent(accent: number): void;
+  /** S2：开关脸颊 blush 与头顶轻量神态微符号补偿层。 */
+  setVisualEmotesEnabled(enabled: boolean): void;
+  /** S2：查询当前加载 VRM 模型的表情能力档位（L1-arkit / L1-vroid / L0-standard）。 */
+  getExpressionCapability(): ExpressionCapability;
 }
 
 export interface VrmStage {
@@ -257,8 +269,13 @@ export async function loadVrmStage(
   const life = new ProceduralLifeController();
   const inertializer = new SkeletonInertializer(vrm.humanoid);
   const props = new PropAnchorManager(vrm, world.scene);
+  const expressionDriver = new ExpressionDriver(vrm);
+  const visualEmotes = new VisualEmoteOverlay(vrm, world.scene);
   const dragTiltSpring = new DelayedSecondOrderScalar(CHAIN_TIER_CONFIGS.torso, 0);
   const dragPitchSpring = new DelayedSecondOrderScalar(CHAIN_TIER_CONFIGS.torso, 0);
+  let activeEmotionSample: EmotionSample | null = null;
+  let activeBaselinePleasure = 0.5;
+  let pitchAccent = 0;
   const hipsNode = vrm.humanoid.getNormalizedBoneNode("hips");
   const restHipsPos = hipsNode ? hipsNode.position.clone() : new THREE.Vector3();
   const restHipsHeight =
@@ -452,15 +469,35 @@ export async function loadVrmStage(
     gazeTarget.position.copy(gazeBase);
     gazeTarget.position.x += life.gazeX;
     gazeTarget.position.y += life.gazeY;
-    if (em) {
+    const effectiveMouth = Math.min(1, Math.max(0, Math.max(mouthOpen, life.yawnOpen)));
+    let blushVal = 0;
+    let symbolVal: "none" | "zzz" | "question" | "exclaim" | "anger" | "sweat" = "none";
+    if (activeEmotionSample) {
+      const exprOut = expressionDriver.step(delta, {
+        weights: activeEmotionSample.prototypeWeights,
+        mouthOpen: effectiveMouth,
+        pitchAccent,
+        baselinePleasure: activeBaselinePleasure,
+      });
+      blushVal = exprOut.blush;
+      symbolVal = exprOut.symbol;
+    } else if (em) {
       applyEmotionWeight(delta);
-      const blink = (weights.get("happy") ?? 0) > 0.1 ? 0 : life.blink;
+    }
+    if (em) {
+      const suppressBlink = activeEmotionSample
+        ? (activeEmotionSample.prototypeWeights.joy ?? 0) +
+            (activeEmotionSample.prototypeWeights.affectionate ?? 0) >
+          0.35
+        : (weights.get("happy") ?? 0) > 0.1;
+      const blink = suppressBlink ? 0 : life.blink;
       em.setValue("blink", currentState === "sleeping" ? 1 : Math.max(blink, drowsiness));
-      em.setValue("aa", Math.min(1, Math.max(0, Math.max(mouthOpen, life.yawnOpen))));
+      em.setValue("aa", effectiveMouth);
     }
 
     vrm.update(delta);
     props.step(delta);
+    visualEmotes.step(delta, blushVal, symbolVal);
     world.updateView();
     world.renderer.render(world.scene, world.camera);
     if (import.meta.env.DEV) options.onFrame?.(world.renderer.domElement);
@@ -644,6 +681,24 @@ export async function loadVrmStage(
     setBottomPaddingMeters(meters) {
       world.setBottomPaddingMeters(meters);
     },
+
+    setEmotionSample(sample, baselinePleasure) {
+      if (!sample && activeEmotionSample) expressionDriver.clear();
+      activeEmotionSample = sample;
+      if (baselinePleasure != null) activeBaselinePleasure = baselinePleasure;
+    },
+
+    setPitchAccent(accent) {
+      pitchAccent = THREE.MathUtils.clamp(accent, 0, 1);
+    },
+
+    setVisualEmotesEnabled(enabled) {
+      visualEmotes.setEnabled(enabled);
+    },
+
+    getExpressionCapability() {
+      return expressionDriver.capability;
+    },
   };
 
   console.info(
@@ -665,6 +720,7 @@ export async function loadVrmStage(
       running = false;
       world.renderer.setAnimationLoop(null);
       props.dispose();
+      visualEmotes.dispose();
       mixer.stopAllAction();
       mixer.uncacheRoot(vrm.scene);
       VRMUtils.deepDispose(vrm.scene);

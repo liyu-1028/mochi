@@ -232,7 +232,7 @@ export class ProceduralLifeController {
     const follow = 1 - Math.exp(-dt * 28);
     this.glanceX += (this.targetX - this.glanceX) * follow;
     this.glanceY += (this.targetY - this.glanceY) * follow;
-    this.gazeX = clamp(this.glanceX + beatGazeX * 0.18, -0.06, 0.06) * this.strength;
+    this.gazeX = clamp(this.glanceX + beatGazeX * 0.18, -0.059, 0.059) * this.strength;
     this.gazeY = clamp(this.glanceY, -0.03, 0.03) * this.strength;
   }
 }
