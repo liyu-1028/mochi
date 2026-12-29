@@ -15,6 +15,13 @@ import {
   type SelfState,
 } from "../api/selfStateClient";
 import { applySliderChange, resetPersonalityState } from "../brain/personality";
+import type { Live2DSampleId } from "../character/live2d/live2dDriver";
+import {
+  loadStagePrefs,
+  saveStagePrefs,
+  type StagePrefs,
+  type StageRendererId,
+} from "../character/stagePrefs";
 
 export const EVENT_LIFEFORM_PREFS_CHANGED = "mochi:lifeform-prefs-changed";
 
@@ -68,6 +75,7 @@ export function LifeformSettings() {
   const [caps, setCaps] = useState<PlatformPerceptionCaps>(DEFAULT_CAPS);
   const [microAudioEnabled, setMicroAudioEnabled] = useState(true);
   const [visualEmotesEnabled, setVisualEmotesEnabled] = useState(true);
+  const [stagePrefs, setStagePrefs] = useState<StagePrefs>(() => loadStagePrefs());
 
   useEffect(() => {
     let alive = true;
@@ -126,6 +134,37 @@ export function LifeformSettings() {
 
   return (
     <div className="settings__group">
+      <h4>角色渲染舞台（混合态体验）</h4>
+      <label className="settings__field">
+        <span>表现引擎</span>
+        <select
+          value={stagePrefs.renderer}
+          onChange={(e) =>
+            setStagePrefs(saveStagePrefs({ renderer: e.target.value as StageRendererId }))
+          }
+          aria-label="表现引擎"
+        >
+          <option value="live2d">Live2D 2.5D 全身（推荐 · 混合态）</option>
+          <option value="vrm">VRM 3D（旧版兼容）</option>
+        </select>
+      </label>
+
+      {stagePrefs.renderer === "live2d" ? (
+        <label className="settings__field">
+          <span>Live2D 样板角色</span>
+          <select
+            value={stagePrefs.live2dSample}
+            onChange={(e) =>
+              setStagePrefs(saveStagePrefs({ live2dSample: e.target.value as Live2DSampleId }))
+            }
+            aria-label="Live2D 样板角色"
+          >
+            <option value="Hiyori">Hiyori（桃濑日和 · 日常清新风）</option>
+            <option value="Mao">Mao（虹色真央 · 丰富微表情）</option>
+          </select>
+        </label>
+      ) : null}
+
       <h4>内在性格与表现</h4>
       {SLIDER_ITEMS.map(({ key, label }) => (
         <label className="settings__field" key={key}>

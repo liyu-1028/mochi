@@ -1,0 +1,480 @@
+/**
+ * Live2DStage —— 高工艺 2.5D Live2D + 混合态（常驻角落 / 互动陪伴特写）具身舞台（L0）。
+ *
+ * 完整接入已验证的 S1–S3 生命内核：
+ * - S1：BreathingController（呼气末停顿生理呼吸）、BlinkController（40/80ms 眨眼 + 视线耦合）、
+ *       HierarchicalGazeController（弹道扫视 + 专注/害羞回避）；
+ * - S2：快慢两层 PAD 情绪场连续映射眉眼嘴角与真实 ParamCheek 脸红；
+ * - S3：LifeformRuntime（1 Hz 承诺 Utility AI、看书扫视、五阶段摸头/连戳赌气拒绝/安抚修复、
+ *       Rust 跨平台拖拽悬垂物理、本地静默门控微声与 selfstate 持久化）；
+ * - 混合态：平时透明背景轻驻角落（30fps，空白穿透），互动/对话/手动展开时平滑切换为
+ *       柔和氛围光陪伴特写画框（60fps，胸像推近，实时口型与微表情清晰可读）。
+ */
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { focusGuard } from "../brain/focusGuard";
+import { LifeformRuntime } from "../brain/lifeformRuntime";
+import { BlinkController } from "../character/blink";
+import { HierarchicalGazeController, normalizeGaze, type StageRect } from "../character/gaze";
+import {
+  LIVE2D_SAMPLE_URLS,
+  Live2DDriver,
+  type Live2DSampleId,
+} from "../character/live2d/live2dDriver";
+import {
+  computeLive2DParamTargets,
+  Live2DParamSmoother,
+  type HybridViewMode,
+} from "../character/live2d/live2dParamMapper";
+import { MOUTH_CLOSED, onDelta, stepMouth, volumeToOpen } from "../character/mouth";
+import { ttsPlayer } from "../character/ttsPlayer";
+import { BreathingController } from "../character/vrm/breathing";
+import { getCursor, reportCursor } from "../passthrough/cursorTracker";
+import { useConversation } from "../store/conversation";
+import { useTTSState } from "../hooks/useTTS";
+import { useSettings } from "../store/settings";
+import { CharacterBadge } from "./CharacterBadge";
+import { EVENT_LIFEFORM_PREFS_CHANGED } from "./LifeformSettings";
+
+export interface Live2DStageProps {
+  sampleId: Live2DSampleId;
+  interactionOpen: boolean;
+  onActivate: () => void;
+  onContextMenu: (x: number, y: number) => void;
+  onModelReady?: (width: number, height: number) => void;
+  onFallback?: () => void;
+  onHitTestReady?: (hitTest: ((x: number, y: number) => boolean) | null) => void;
+}
+
+const CLICK_DRAG_THRESHOLD = 4;
+
+export function Live2DStage({
+  sampleId,
+  interactionOpen,
+  onActivate,
+  onContextMenu,
+  onModelReady,
+  onFallback,
+  onHitTestReady,
+}: Live2DStageProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const driverRef = useRef<Live2DDriver | null>(null);
+  const lifeformRef = useRef<LifeformRuntime | null>(null);
+  const mouthRef = useRef(MOUTH_CLOSED);
+  const dragMotionRef = useRef({ vx: 0, vy: 0, dragging: false });
+  const stageRectRef = useRef<{ rect: StageRect; at: number } | null>(null);
+
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [pinnedCompanion, setPinnedCompanion] = useState(false);
+  const [statusBadge, setStatusBadge] = useState<{ activity: string; mood: string }>({
+    activity: "待机",
+    mood: "平静",
+  });
+
+  const state = useConversation((s) => s.characterState);
+  const ttsPlaying = useTTSState((s) => s.playing);
+  const lastTextDelta = useConversation((s) => s.lastTextDelta);
+  const lastTextDeltaAt = useConversation((s) => s.lastTextDeltaAt);
+  const powerSave = useSettings((s) => s.powerSave);
+
+  const effectiveState = ttsPlaying ? "talking" : state;
+  const hybridMode: HybridViewMode =
+    pinnedCompanion || interactionOpen || effectiveState === "talking" ? "companion" : "ambient";
+  const hybridModeRef = useRef<HybridViewMode>(hybridMode);
+  hybridModeRef.current = hybridMode;
+
+  // 1. 初始化 Live2DDriver 并加载本地样板模型
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let alive = true;
+    setReady(false);
+    setFailed(null);
+
+    let driver: Live2DDriver;
+    try {
+      driver = new Live2DDriver(el);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFailed(msg);
+      onFallback?.();
+      return;
+    }
+    driverRef.current = driver;
+
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      driver.resize(entry.contentRect.width, entry.contentRect.height);
+    });
+    ro.observe(el);
+
+    void driver
+      .loadModel(LIVE2D_SAMPLE_URLS[sampleId])
+      .then((dims) => {
+        if (!alive) return;
+        setReady(true);
+        onModelReady?.(dims.width, dims.height);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn("[mochi] Live2D 模型加载失败：", msg);
+        setFailed(msg);
+        onFallback?.();
+      });
+
+    return () => {
+      alive = false;
+      ro.disconnect();
+      driverRef.current = null;
+      driver.dispose();
+    };
+  }, [sampleId, onModelReady, onFallback]);
+
+  // 2. 命中判定回调：空白透明区域穿透到桌面，角色本体可点击互动
+  useEffect(() => {
+    onHitTestReady?.((x, y) => {
+      // 展开陪伴画框时整张氛围卡片可交互；常驻角落态仅角色本体命中
+      if (hybridModeRef.current === "companion") return true;
+      const driver = driverRef.current;
+      if (!driver) return true;
+      return driver.hitTestAt(x, y) !== null;
+    });
+    return () => onHitTestReady?.(null);
+  }, [onHitTestReady]);
+
+  // 3. 同步口型文本 delta
+  useEffect(() => {
+    if (lastTextDeltaAt > 0) {
+      mouthRef.current = onDelta(mouthRef.current, lastTextDelta);
+    }
+  }, [lastTextDeltaAt, lastTextDelta]);
+
+  // 4. 追踪窗口内光标
+  useEffect(() => {
+    if (!ready) return;
+    const onMove = (e: MouseEvent) => reportCursor(e.clientX, e.clientY);
+    window.addEventListener("mousemove", onMove);
+    return () => window.removeEventListener("mousemove", onMove);
+  }, [ready]);
+
+  // 5. 挂载 S3 LifeformRuntime（1 Hz 自主决策、双端感知、拖拽物理与设置广播）
+  useEffect(() => {
+    if (!ready) return;
+    const rt = new LifeformRuntime();
+    lifeformRef.current = rt;
+    let alive = true;
+    void rt.hydrate().catch(() => undefined);
+
+    let lastCursor = getCursor();
+    const timer = window.setInterval(async () => {
+      if (!alive) return;
+      const perms = rt.currentState.permissions;
+      let idleMs: number | null = null;
+      let externalAudioPlaying: boolean | null = null;
+      if (isTauri() && !document.hidden && !focusGuard.getState().protected) {
+        if (perms.systemIdle) {
+          idleMs = await invoke<number | null>("system_idle_ms").catch(() => null);
+        }
+        if (perms.windowCategory || perms.inputRate || perms.audioPlayback) {
+          const sample = await invoke<{ audioPlaying: boolean | null }>("sample_perception", {
+            query: {
+              windowCategory: perms.windowCategory,
+              inputRate: perms.inputRate,
+              audioPlayback: perms.audioPlayback,
+            },
+          }).catch(() => null);
+          externalAudioPlaying = sample?.audioPlaying ?? null;
+        }
+      }
+      if (!alive) return;
+      const cur = getCursor();
+      const cursorNovelty =
+        perms.cursorMotion &&
+        cur.fresh &&
+        lastCursor.fresh &&
+        Math.hypot(cur.x - lastCursor.x, cur.y - lastCursor.y) > 90;
+      lastCursor = cur;
+
+      const snap = rt.stepDecision({
+        focused: focusGuard.getState().active,
+        idleMs,
+        cursorNovelty,
+        externalAudioPlaying,
+      });
+      setStatusBadge({ activity: snap.activityWord, mood: snap.emotion.moodWord });
+
+      if (import.meta.env.DEV) {
+        (window as unknown as Record<string, unknown>).__mochiLifeform = {
+          renderer: "live2d",
+          sample: sampleId,
+          hybridMode: hybridModeRef.current,
+          behavior: snap.behavior,
+          activity: snap.activityWord,
+          mood: snap.emotion.moodWord,
+          refusing: snap.refusing,
+          project: snap.projectSummary,
+          relation: snap.relationTier,
+          needs: rt.currentState.needs,
+          offlineSummary: snap.offlineSummary,
+        };
+      }
+    }, 1000);
+
+    const unlisteners: Array<() => void> = [];
+    if (isTauri()) {
+      void listen<{
+        vx: number;
+        vy: number;
+        ax: number;
+        ay: number;
+        dragging: boolean;
+        ended: boolean;
+      }>("mochi:window-motion", ({ payload }) => {
+        if (!alive) return;
+        dragMotionRef.current = {
+          vx: payload.vx,
+          vy: payload.vy,
+          dragging: payload.dragging,
+        };
+        rt.onDragMotion(payload.dragging, payload.ended);
+      }).then((fn) => unlisteners.push(fn));
+
+      void listen<{
+        permissions?: Partial<typeof rt.currentState.permissions>;
+        sliders?: Partial<typeof rt.currentState.personality.sliders>;
+        microAudioEnabled?: boolean;
+        visualEmotesEnabled?: boolean;
+      }>(EVENT_LIFEFORM_PREFS_CHANGED, ({ payload }) => {
+        if (!alive) return;
+        if (payload.permissions) void rt.updatePermissions(payload.permissions);
+        if (payload.sliders) void rt.updatePersonalitySliders(payload.sliders);
+        rt.setPreferences({
+          microAudioEnabled: payload.microAudioEnabled,
+          visualEmotesEnabled: payload.visualEmotesEnabled,
+        });
+      }).then((fn) => unlisteners.push(fn));
+    }
+
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      for (const un of unlisteners) un();
+      void rt.shutdown().catch(() => undefined);
+      lifeformRef.current = null;
+    };
+  }, [ready, sampleId]);
+
+  // 6. 60/30 FPS 实时渲染与生命参数驱动循环
+  useEffect(() => {
+    if (!ready) return;
+    const breath = new BreathingController();
+    const blink = new BlinkController();
+    const gaze = new HierarchicalGazeController();
+    const smoother = new Live2DParamSmoother();
+
+    let raf = 0;
+    let lastNow = performance.now();
+    let lastRenderAt = 0;
+    let elapsedSec = 0;
+
+    const loop = (nowMs: number) => {
+      raf = requestAnimationFrame(loop);
+      const driver = driverRef.current;
+      const rt = lifeformRef.current;
+      if (!driver || !rt) return;
+
+      const mode = hybridModeRef.current;
+      const targetFps = powerSave ? 20 : mode === "companion" ? 60 : 30;
+      const minIntervalMs = 1000 / targetFps;
+      if (nowMs - lastRenderAt < minIntervalMs - 1) return;
+      const dtMs = Math.min(100, Math.max(1, nowMs - lastNow));
+      const dtSec = dtMs / 1000;
+      lastNow = nowMs;
+      lastRenderAt = nowMs;
+      elapsedSec += dtSec;
+
+      const snap = rt.stepFrame(dtSec, Date.now());
+      const focused = focusGuard.getState().active;
+      const speaking = effectiveState === "talking" || ttsPlaying;
+
+      // 呼吸与眨眼生理调制
+      breath.setModulation({
+        energy: snap.energyNorm,
+        arousal: snap.emotion.pad.a,
+        speaking,
+      });
+      const breathSample = breath.step(dtSec);
+      const breath01 = Math.min(1, Math.max(0, 0.5 + breathSample.chest * 0.42));
+
+      // 光标视线 + 专注回避 + 害羞移开
+      const container = containerRef.current;
+      let rawGaze = { x: 0, y: 0 };
+      if (container) {
+        let cached = stageRectRef.current;
+        if (!cached || nowMs - cached.at > 250) {
+          cached = { rect: container.getBoundingClientRect(), at: nowMs };
+          stageRectRef.current = cached;
+        }
+        const cur = getCursor();
+        if (cur.fresh && !snap.dozing) {
+          rawGaze = normalizeGaze(cur.x, cur.y, cached.rect, 0.95);
+        }
+      }
+      gaze.setSource("interaction", rawGaze);
+      gaze.setAvoidanceContext({
+        focused,
+        shy: snap.emotion.dominant === "shy",
+        speaking,
+      });
+      const gazeOut = gaze.step(dtSec);
+      if (gazeOut.saccadeShiftDeg > 15) blink.onGazeShift(gazeOut.saccadeShiftDeg);
+      if (gazeOut.avertBlinkRequested) blink.triggerNow();
+
+      blink.setState({ arousal: snap.emotion.pad.a });
+      const blinkClosed = blink.step(dtSec, !snap.dozing);
+      const blinkOpen = Math.max(0, 1 - blinkClosed - gazeOut.eyelidFollow * 0.45);
+
+      // 语音/文本口型
+      let mouthOpen = 0;
+      if (ttsPlaying) {
+        mouthOpen = volumeToOpen(ttsPlayer.level());
+        mouthRef.current = MOUTH_CLOSED;
+      } else {
+        mouthRef.current = stepMouth(mouthRef.current, dtMs);
+        mouthOpen = mouthRef.current.open;
+      }
+
+      driver.setHybridMode(mode);
+      const targets = computeLive2DParamTargets({
+        dtSec,
+        timeSec: elapsedSec,
+        behavior: snap.behavior,
+        emotion: snap.emotion,
+        baselinePleasure: snap.baselinePleasure,
+        energyNorm: snap.energyNorm,
+        gazeX: gazeOut.eyeX,
+        gazeY: gazeOut.eyeY,
+        breath01,
+        blinkOpen,
+        mouthOpen,
+        dragVx: dragMotionRef.current.vx,
+        dragVy: dragMotionRef.current.vy,
+        dragging: dragMotionRef.current.dragging,
+        visualEmotesEnabled: snap.visualEmotesEnabled,
+        hybridMode: mode,
+      });
+      const smoothed = smoother.step(targets, dtSec);
+      driver.renderFrame(dtMs, smoothed);
+    };
+
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [ready, effectiveState, ttsPlaying, powerSave]);
+
+  // 7. 鼠标点击 / 摸头 / 戳脸 / 拖拽窗体交互
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const pokeTimesRef = useRef<number[]>([]);
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(".live2d-mode-pill")) return;
+    const hit = driverRef.current?.hitTestAt(e.clientX, e.clientY);
+    if (!hit && hybridMode !== "companion") return;
+    dragOriginRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    if (!origin) return;
+    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) >= CLICK_DRAG_THRESHOLD) {
+      dragOriginRef.current = null;
+      if (isTauri()) {
+        void getCurrentWindow()
+          .startDragging()
+          .catch(() => undefined);
+      }
+    }
+  };
+
+  const handleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(".live2d-mode-pill")) return;
+    dragOriginRef.current = null;
+    const zone = driverRef.current?.hitTestAt(e.clientX, e.clientY);
+    if (!zone) return;
+
+    const now = Date.now();
+    const rt = lifeformRef.current;
+    if (zone === "Head") {
+      // 轻抚头顶：立即进入享受蹭动/脸红（或安抚赌气）
+      rt?.onTouch("Head", false, now);
+      return;
+    }
+    if (zone === "Face") {
+      // 戳脸：10 秒内连戳 ≥3 次触发赌气拒绝
+      pokeTimesRef.current = [...pokeTimesRef.current.filter((t) => now - t < 10_000), now];
+      const repeated = pokeTimesRef.current.length >= 3;
+      rt?.onTouch("Face", repeated, now);
+      driverRef.current?.playMotionGroup("TapBody");
+      return;
+    }
+    // 点击身体：打开聊天并自然进入互动陪伴展开态
+    rt?.onTouch("Body", false, now);
+    onActivate();
+  };
+
+  const handleContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    onContextMenu(e.clientX, e.clientY);
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className={`character-stage live2d-stage live2d-stage--${hybridMode}${failed ? " character-stage--failed" : ""}`}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onClick={handleClick}
+      onContextMenu={handleContextMenu}
+    >
+      {/* 混合态柔和氛围画框：常驻态完全透明，互动/展开态淡入温润光影与极简状态角标 */}
+      <div className="live2d-backdrop" aria-hidden="true" />
+
+      {hybridMode === "companion" && ready && !failed ? (
+        <div className="live2d-status-chip" aria-live="polite">
+          <span className="live2d-status-chip__dot" />
+          <span>
+            {statusBadge.activity} · {statusBadge.mood}
+          </span>
+        </div>
+      ) : null}
+
+      {ready && !failed ? (
+        <button
+          type="button"
+          className="live2d-mode-pill"
+          onClick={(e) => {
+            e.stopPropagation();
+            setPinnedCompanion((v) => !v);
+          }}
+          title={hybridMode === "companion" ? "收拢为桌面角落轻驻态" : "展开为半身特写陪伴画框"}
+        >
+          {hybridMode === "companion" ? "轻驻" : "特写"}
+        </button>
+      ) : null}
+
+      {failed ? <CharacterBadge /> : null}
+    </div>
+  );
+}

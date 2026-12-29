@@ -21,7 +21,8 @@
     "lint:py": "cd server && uv run ruff check",
     "format": "prettier --write . && cd server && uv run ruff format",
     "typecheck": "pnpm -r typecheck",
-    "assets:vrm": "node scripts/download-vrm-assets.mjs"
+    "assets:vrm": "node scripts/download-vrm-assets.mjs",
+    "assets:live2d": "node scripts/setup-live2d-assets.mjs"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

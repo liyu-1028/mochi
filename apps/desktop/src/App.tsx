@@ -19,7 +19,9 @@ import { configApi } from "./api/configClient";
 import { skinsApi, type SkinSummary } from "./api/skinsClient";
 import { subscribeRuntimePort } from "./api/sidecarRuntime";
 import { CharacterMenu, type MenuItemId } from "./components/CharacterMenu";
+import { Live2DStage } from "./components/Live2DStage";
 import { VrmStage } from "./components/VrmStage";
+import { EVENT_STAGE_PREFS_CHANGED, loadStagePrefs, type StagePrefs } from "./character/stagePrefs";
 import { ChatToggle } from "./components/ChatToggle";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { MemoryPanel } from "./components/MemoryPanel";
@@ -90,6 +92,30 @@ export default function App() {
       setLayout(computeCharacterLayout(modelWidth, modelHeight, undefined, VRM_TOP_HEADROOM_RATIO)),
     [],
   );
+  const handleLive2DModelReady = useCallback(
+    (modelWidth: number, modelHeight: number) =>
+      // 全身展示预留 36% 纵向高度余量（~380px 舞台高），让全身站立时五官与裙摆都清晰舒展
+      setLayout(computeCharacterLayout(modelWidth, modelHeight, undefined, 0.36)),
+    [],
+  );
+  const [stagePrefs, setStagePrefs] = useState<StagePrefs>(() => loadStagePrefs());
+  useEffect(() => {
+    const onLocal = (e: Event) => {
+      const detail = (e as CustomEvent<StagePrefs>).detail;
+      if (detail) setStagePrefs(detail);
+    };
+    window.addEventListener(EVENT_STAGE_PREFS_CHANGED, onLocal);
+    if (!IS_TAURI) {
+      return () => window.removeEventListener(EVENT_STAGE_PREFS_CHANGED, onLocal);
+    }
+    const unlisten = listen<StagePrefs>(EVENT_STAGE_PREFS_CHANGED, (e) => {
+      if (e.payload) setStagePrefs(e.payload);
+    });
+    return () => {
+      window.removeEventListener(EVENT_STAGE_PREFS_CHANGED, onLocal);
+      unlisten.then((fn) => fn());
+    };
+  }, []);
   useEffect(() => {
     void applyCharacterLayout(layout);
   }, [layout]);
@@ -270,15 +296,27 @@ export default function App() {
           透明区域不再拖窗/唤起；窗口层透明区鼠标穿透见 useCursorPassthrough）。
           气泡区放在拖拽区外，避免点击气泡误触发拖动 */}
       <div className="app__stage">
-        <VrmStage
-          skin={activeSkin}
-          interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
-          onActivate={() => setChatOpen(true)}
-          onContextMenu={(x, y) => setMenu({ x, y })}
-          onModelReady={handleVrmModelReady}
-          onFallback={handleStageFallback}
-          onHitTestReady={handleHitTestReady}
-        />
+        {stagePrefs.renderer === "live2d" ? (
+          <Live2DStage
+            sampleId={stagePrefs.live2dSample}
+            interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
+            onActivate={() => setChatOpen(true)}
+            onContextMenu={(x, y) => setMenu({ x, y })}
+            onModelReady={handleLive2DModelReady}
+            onFallback={handleStageFallback}
+            onHitTestReady={handleHitTestReady}
+          />
+        ) : (
+          <VrmStage
+            skin={activeSkin}
+            interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
+            onActivate={() => setChatOpen(true)}
+            onContextMenu={(x, y) => setMenu({ x, y })}
+            onModelReady={handleVrmModelReady}
+            onFallback={handleStageFallback}
+            onHitTestReady={handleHitTestReady}
+          />
+        )}
       </div>
       <SpeechBubbleArea onRespondIntent={respondIntent} />
       <ToolActivity confirmTool={confirmTool} onStop={cancelRun} />
