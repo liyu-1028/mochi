@@ -41,8 +41,10 @@ import { applyCharacterLayout } from "./layout/applyWindowLayout";
 import {
   FALLBACK_LAYOUT,
   computeCharacterLayout,
+  computeHybridWindowLayout,
   type CharacterLayout,
 } from "./layout/characterLayout";
+import type { HybridViewMode } from "./character/live2d/live2dParamMapper";
 import {
   EVENT_SESSION_CHANGED,
   EVENT_ONBOARDING_DONE,
@@ -83,13 +85,18 @@ export default function App() {
   const onboardingPrompted = useRef(false);
 
   // 布局倒置：角色尺寸是窗口尺寸的事实源。初始兜底布局，模型加载完成
-  // 切换为按模型包围盒推导的布局并同步 OS 窗口（dev:web 下 no-op）
-  const [layout, setLayout] = useState<CharacterLayout>(FALLBACK_LAYOUT);
-  const handleStageFallback = useCallback(() => setLayout(FALLBACK_LAYOUT), []);
+  // 切换为按模型包围盒推导的布局，并随混合态（ambient/companion）动态扩展与锚定同步 OS 窗口
+  const [baseLayout, setBaseLayout] = useState<CharacterLayout>(FALLBACK_LAYOUT);
+  const [hybridMode, setHybridMode] = useState<HybridViewMode>("ambient");
+  const layout = useMemo(
+    () => computeHybridWindowLayout(baseLayout, hybridMode),
+    [baseLayout, hybridMode],
+  );
+  const handleStageFallback = useCallback(() => setBaseLayout(FALLBACK_LAYOUT), []);
   const handleLive2DModelReady = useCallback(
     (modelWidth: number, modelHeight: number) =>
       // 全身展示预留 36% 纵向高度余量（~380px 舞台高），让全身站立时五官与裙摆都清晰舒展
-      setLayout(computeCharacterLayout(modelWidth, modelHeight, undefined, 0.36)),
+      setBaseLayout(computeCharacterLayout(modelWidth, modelHeight, undefined, 0.36)),
     [],
   );
   const [stagePrefs, setStagePrefs] = useState<StagePrefs>(() => loadStagePrefs());
@@ -303,6 +310,7 @@ export default function App() {
           onModelReady={handleLive2DModelReady}
           onFallback={handleStageFallback}
           onHitTestReady={handleHitTestReady}
+          onHybridModeChange={setHybridMode}
         />
       </div>
       <SpeechBubbleArea onRespondIntent={respondIntent} />

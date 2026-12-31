@@ -15,7 +15,12 @@ import {
   TARGET_CHARACTER_HEIGHT,
   VRM_TOP_HEADROOM_RATIO,
   anchorBottomY,
+  anchorCenterX,
+  clampWindowOriginToWorkArea,
+  COMPANION_EXTRA_HEIGHT,
+  COMPANION_EXTRA_WIDTH,
   computeCharacterLayout,
+  computeHybridWindowLayout,
   LOCOMOTION_AREA_RATIO,
 } from "./characterLayout";
 
@@ -113,5 +118,27 @@ describe("FALLBACK_LAYOUT", () => {
   it("降级沿用现状 320×400 语义", () => {
     expect(FALLBACK_LAYOUT.winW).toBe(320);
     expect(FALLBACK_LAYOUT.winH).toBe(400);
+  });
+});
+
+describe("混合态窗口扩展与工作区越界钳制（L2）", () => {
+  it("ambient 保持基础紧凑轮廓，companion 平滑增加呼吸边距", () => {
+    const base = computeCharacterLayout(1000, 1800, undefined, 0.36);
+    expect(computeHybridWindowLayout(base, "ambient")).toBe(base);
+    const expanded = computeHybridWindowLayout(base, "companion");
+    expect(expanded.winW).toBe(base.winW + COMPANION_EXTRA_WIDTH);
+    expect(expanded.winH).toBe(base.winH + COMPANION_EXTRA_HEIGHT);
+  });
+
+  it("水平中线锚定与工作区钳制保证贴边展开不飞出屏幕", () => {
+    expect(anchorCenterX(100, 320, 364)).toBe(78);
+    const clamped = clampWindowOriginToWorkArea(1800, -30, 364, 460, {
+      x: 0,
+      y: 25,
+      width: 1920,
+      height: 1055,
+    });
+    expect(clamped.x).toBe(1920 - 364);
+    expect(clamped.y).toBe(25);
   });
 });

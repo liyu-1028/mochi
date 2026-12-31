@@ -148,6 +148,76 @@ mod platform {
     extern "C" {
         fn IsSecureEventInputEnabled() -> u8;
     }
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectGetPropertyData(
+            in_object_id: u32,
+            in_address: *const AudioObjectPropertyAddress,
+            in_qualifier_data_size: u32,
+            in_qualifier_data: *const std::ffi::c_void,
+            io_data_size: *mut u32,
+            out_data: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+
+    #[repr(C)]
+    struct AudioObjectPropertyAddress {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+
+    /// 查询 macOS 默认音频输出设备是否正在被任意进程使用（不采集声音内容、不读应用名、不申请麦克风权限）。
+    pub(super) fn default_output_audio_running() -> Option<bool> {
+        const SYSTEM_OBJECT: u32 = 1;
+        const PROP_DEFAULT_OUTPUT_DEVICE: u32 = u32::from_be_bytes(*b"dOut");
+        const PROP_DEVICE_IS_RUNNING_SOMEWHERE: u32 = u32::from_be_bytes(*b"gone");
+        const SCOPE_GLOBAL: u32 = u32::from_be_bytes(*b"glob");
+        const ELEMENT_MAIN: u32 = 0;
+
+        let addr_dev = AudioObjectPropertyAddress {
+            selector: PROP_DEFAULT_OUTPUT_DEVICE,
+            scope: SCOPE_GLOBAL,
+            element: ELEMENT_MAIN,
+        };
+        let mut device_id: u32 = 0;
+        let mut dev_size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                SYSTEM_OBJECT,
+                &addr_dev,
+                0,
+                std::ptr::null(),
+                &mut dev_size,
+                (&mut device_id as *mut u32).cast(),
+            )
+        };
+        if status != 0 || device_id == 0 {
+            return None;
+        }
+
+        let addr_run = AudioObjectPropertyAddress {
+            selector: PROP_DEVICE_IS_RUNNING_SOMEWHERE,
+            scope: SCOPE_GLOBAL,
+            element: ELEMENT_MAIN,
+        };
+        let mut running: u32 = 0;
+        let mut run_size = std::mem::size_of::<u32>() as u32;
+        let run_status = unsafe {
+            AudioObjectGetPropertyData(
+                device_id,
+                &addr_run,
+                0,
+                std::ptr::null(),
+                &mut run_size,
+                (&mut running as *mut u32).cast(),
+            )
+        };
+        if run_status != 0 {
+            return None;
+        }
+        Some(running != 0)
+    }
 
     pub(super) fn protected(bundle: &str) -> bool {
         [
@@ -229,8 +299,7 @@ mod platform {
             platform: "macos".to_string(),
             window_category: true,
             input_rate: true,
-            // 暂不直接探测 CoreAudio 设备状态，保守交由降级矩阵处理
-            audio_playback: false,
+            audio_playback: true,
             cursor_motion: true,
             system_idle: true,
         }
@@ -268,8 +337,7 @@ mod platform {
             None
         };
         let audio_playing = if query.audio_playback {
-            // 聚合音频设备状态待后续接入 CoreAudio；目前返回 None 触发保守静音策略
-            None
+            default_output_audio_running()
         } else {
             None
         };
@@ -308,7 +376,15 @@ mod platform {
         assert_eq!(super::categorize_app_identifier("com.unknown.app"), "other");
         let caps = capabilities();
         assert_eq!(caps.platform, "macos");
-        assert!(caps.window_category && caps.input_rate && caps.cursor_motion && caps.system_idle);
+        assert!(
+            caps.window_category
+                && caps.input_rate
+                && caps.audio_playback
+                && caps.cursor_motion
+                && caps.system_idle
+        );
+        // CoreAudio 设备状态查询在无音频硬件 CI 环境可能返回 None，在真机返回 Some(bool)，均不得崩溃
+        let _ = default_output_audio_running();
     }
 }
 
@@ -330,6 +406,58 @@ mod platform {
     #[link(name = "user32")]
     extern "system" {
         fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, pid: u32)
+            -> *mut std::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            process: *mut std::ffi::c_void,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    fn protected_exe(exe_lower: &str) -> bool {
+        ["1password", "bitwarden", "keepass", "dashlane", "logonui"]
+            .iter()
+            .any(|k| exe_lower.contains(k))
+    }
+
+    fn foreground_process_name() -> Option<String> {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+        unsafe { CloseHandle(handle) };
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        let base = full
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(&full)
+            .to_ascii_lowercase();
+        Some(base)
     }
 
     pub(super) fn read(permissions: Permissions, _: &mut Counter) -> Sample {
@@ -346,7 +474,7 @@ mod platform {
     pub(super) fn capabilities() -> super::PlatformPerceptionCaps {
         super::PlatformPerceptionCaps {
             platform: "windows".to_string(),
-            window_category: false,
+            window_category: true,
             input_rate: true,
             audio_playback: false,
             cursor_motion: true,
@@ -358,6 +486,20 @@ mod platform {
         query: super::PerceptionQuery,
         counter: &mut Counter,
     ) -> super::PerceptionSample {
+        let exe = foreground_process_name();
+        if exe.as_deref().is_some_and(protected_exe) {
+            counter.previous_win_tick = None;
+            return super::PerceptionSample {
+                protected: true,
+                ..super::PerceptionSample::default()
+            };
+        }
+        let window_category = if query.window_category {
+            exe.as_deref()
+                .map(|name| super::categorize_app_identifier(name).to_string())
+        } else {
+            None
+        };
         let input_rate_apm = if query.input_rate {
             let mut info = LastInputInfo {
                 cb_size: std::mem::size_of::<LastInputInfo>() as u32,
@@ -375,7 +517,7 @@ mod platform {
             None
         };
         super::PerceptionSample {
-            window_category: None,
+            window_category,
             input_rate_apm,
             audio_playing: None,
             protected: false,

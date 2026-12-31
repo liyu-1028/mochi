@@ -100,7 +100,51 @@ export const FALLBACK_LAYOUT: CharacterLayout = {
   headGap: Math.round(320 * HEAD_GAP_RATIO),
 };
 
+/** 混合态互动展开窗口增量（逻辑 px）：给柔光陪伴画框与特写构图适度呼吸感，收拢后回到紧凑全身轮廓。 */
+export const COMPANION_EXTRA_WIDTH = 44;
+export const COMPANION_EXTRA_HEIGHT = 20;
+
+export function computeHybridWindowLayout(
+  base: CharacterLayout,
+  mode: "ambient" | "companion",
+): CharacterLayout {
+  if (mode === "ambient") return base;
+  return {
+    ...base,
+    winW: base.winW + COMPANION_EXTRA_WIDTH,
+    winH: base.winH + COMPANION_EXTRA_HEIGHT,
+  };
+}
+
 /** resize 时保持底边（角色脚底）屏幕位置不变；输入输出均为物理 px。 */
 export function anchorBottomY(currentY: number, oldOuterH: number, newOuterH: number): number {
   return currentY + (oldOuterH - newOuterH);
+}
+
+/** resize 时保持水平中心线不动；输入输出均为物理 px。 */
+export function anchorCenterX(currentX: number, oldOuterW: number, newOuterW: number): number {
+  return currentX + Math.round((oldOuterW - newOuterW) / 2);
+}
+
+export interface PhysicalWorkArea {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 把展开/收拢后的窗口原点钳制在当前显示器可用工作区内，防贴边展开时越界裁切（macOS/Windows 通用）。 */
+export function clampWindowOriginToWorkArea(
+  x: number,
+  y: number,
+  outerW: number,
+  outerH: number,
+  workArea: PhysicalWorkArea,
+): { x: number; y: number } {
+  const maxX = Math.max(workArea.x, workArea.x + workArea.width - outerW);
+  const maxY = Math.max(workArea.y, workArea.y + workArea.height - outerH);
+  return {
+    x: Math.min(Math.max(x, workArea.x), maxX),
+    y: Math.min(Math.max(y, workArea.y), maxY),
+  };
 }

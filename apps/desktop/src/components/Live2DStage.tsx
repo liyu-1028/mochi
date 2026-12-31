@@ -14,6 +14,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -24,6 +25,10 @@ import { focusGuard } from "../brain/focusGuard";
 import { LifeformRuntime } from "../brain/lifeformRuntime";
 import { BlinkController } from "../character/blink";
 import { HierarchicalGazeController, normalizeGaze, type StageRect } from "../character/gaze";
+import {
+  computeAmbientAtmosphere,
+  type AmbientAtmosphere,
+} from "../character/live2d/ambientLighting";
 import { Live2DDriver } from "../character/live2d/live2dDriver";
 import {
   computeLive2DParamTargets,
@@ -51,9 +56,12 @@ export interface Live2DStageProps {
   onModelReady?: (width: number, height: number) => void;
   onFallback?: () => void;
   onHitTestReady?: (hitTest: ((x: number, y: number) => boolean) | null) => void;
+  /** 通知外层同步混合态窗口尺寸（ambient 紧凑全身 / companion 展开画框） */
+  onHybridModeChange?: (mode: HybridViewMode) => void;
 }
 
 const CLICK_DRAG_THRESHOLD = 4;
+const COMPANION_LINGER_MS = 2200;
 
 export function Live2DStage({
   modelUrl,
@@ -64,6 +72,7 @@ export function Live2DStage({
   onModelReady,
   onFallback,
   onHitTestReady,
+  onHybridModeChange,
 }: Live2DStageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const driverRef = useRef<Live2DDriver | null>(null);
@@ -75,6 +84,11 @@ export function Live2DStage({
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [pinnedCompanion, setPinnedCompanion] = useState(false);
+  const [lingerCompanion, setLingerCompanion] = useState(false);
+  const [focusQuiet, setFocusQuiet] = useState(false);
+  const [atmosphere, setAtmosphere] = useState<AmbientAtmosphere>(() =>
+    computeAmbientAtmosphere(new Date().getHours(), { p: 0.1, a: 0, d: 0 }, "none"),
+  );
   const [statusBadge, setStatusBadge] = useState<{ activity: string; mood: string }>({
     activity: "待机",
     mood: "平静",
@@ -87,10 +101,37 @@ export function Live2DStage({
   const powerSave = useSettings((s) => s.powerSave);
 
   const effectiveState = ttsPlaying ? "talking" : state;
+  const interactionOpenRef = useRef(interactionOpen);
+  interactionOpenRef.current = interactionOpen;
+  const effectiveStateRef = useRef(effectiveState);
+  effectiveStateRef.current = effectiveState;
+
+  // 关闭聊天后保留 2.2s 余韵再柔缓收拢，避免神态尚未落定就突然跳回常驻态
+  const prevInteractionRef = useRef(interactionOpen);
+  useEffect(() => {
+    let timer: number | undefined;
+    if (prevInteractionRef.current && !interactionOpen) {
+      setLingerCompanion(true);
+      timer = window.setTimeout(() => setLingerCompanion(false), COMPANION_LINGER_MS);
+    } else if (interactionOpen) {
+      setLingerCompanion(false);
+    }
+    prevInteractionRef.current = interactionOpen;
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [interactionOpen]);
+
   const hybridMode: HybridViewMode =
-    pinnedCompanion || interactionOpen || effectiveState === "talking" ? "companion" : "ambient";
+    pinnedCompanion || lingerCompanion || interactionOpen || effectiveState === "talking"
+      ? "companion"
+      : "ambient";
   const hybridModeRef = useRef<HybridViewMode>(hybridMode);
   hybridModeRef.current = hybridMode;
+
+  useEffect(() => {
+    onHybridModeChange?.(hybridMode);
+  }, [hybridMode, onHybridModeChange]);
 
   // 1. 初始化 Live2DDriver 并加载本地样板模型
   useEffect(() => {
@@ -206,13 +247,26 @@ export function Live2DStage({
         Math.hypot(cur.x - lastCursor.x, cur.y - lastCursor.y) > 90;
       lastCursor = cur;
 
+      const focusedNow = focusGuard.getState().active;
       const snap = rt.stepDecision({
-        focused: focusGuard.getState().active,
+        focused: focusedNow,
         idleMs,
         cursorNovelty,
         externalAudioPlaying,
       });
       setStatusBadge({ activity: snap.activityWord, mood: snap.emotion.moodWord });
+      setAtmosphere(
+        computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
+      );
+      // 专注模式自动低调收拢：未打开聊天且非说话期时自动退出特写钉选，轻柔退居角落
+      const chatActive = interactionOpenRef.current;
+      const talkingNow = effectiveStateRef.current === "talking";
+      if (focusedNow && !chatActive && !talkingNow) {
+        setPinnedCompanion(false);
+        setFocusQuiet(true);
+      } else {
+        setFocusQuiet(false);
+      }
 
       if (import.meta.env.DEV) {
         (window as unknown as Record<string, unknown>).__mochiLifeform = {
@@ -220,6 +274,8 @@ export function Live2DStage({
           skin: skinLabel ?? modelUrl,
           capabilities: driverRef.current?.modelCapabilities ?? null,
           hybridMode: hybridModeRef.current,
+          focusQuiet: focusedNow && !chatActive,
+          externalAudioPlaying,
           behavior: snap.behavior,
           activity: snap.activityWord,
           mood: snap.emotion.moodWord,
@@ -440,10 +496,19 @@ export function Live2DStage({
     onContextMenu(e.clientX, e.clientY);
   };
 
+  const stageStyle = {
+    "--l2d-glow": atmosphere.glowColor,
+    "--l2d-bg-top": atmosphere.bgTop,
+    "--l2d-bg-bottom": atmosphere.bgBottom,
+    "--l2d-border": atmosphere.borderColor,
+    "--l2d-dot": atmosphere.dotColor,
+  } as CSSProperties;
+
   return (
     <div
       ref={containerRef}
-      className={`character-stage live2d-stage live2d-stage--${hybridMode}${failed ? " character-stage--failed" : ""}`}
+      className={`character-stage live2d-stage live2d-stage--${hybridMode}${focusQuiet ? " live2d-stage--focus-quiet" : ""}${failed ? " character-stage--failed" : ""}`}
+      style={stageStyle}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onClick={handleClick}
