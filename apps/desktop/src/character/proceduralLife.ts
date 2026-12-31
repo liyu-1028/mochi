@@ -7,7 +7,7 @@
  * 3. 变化节拍：每 20–40 s 插入一次轻量习惯微动作（歪头微调、看别处、松肩、换重心）；
  * 4. 呼吸与眨眼交由独立 `BreathingController` 与 `BlinkController` 驱动。
  */
-import { BlinkController } from "../blink";
+import { BlinkController } from "./blink";
 import { BreathingController, type BreathingModulation } from "./breathing";
 
 export type IdleBeatKind = "none" | "head_tilt" | "look_aside" | "shoulder_relax" | "shift_weight";

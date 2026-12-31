@@ -20,7 +20,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
 
-export type MenuItemId = "history" | "memory" | "skins" | "motions" | "settings";
+export type MenuItemId = "history" | "memory" | "skins" | "settings";
 
 type MenuEntry = {
   id: MenuItemId | "devtools";
@@ -45,11 +45,6 @@ const MENU_ITEMS: MenuEntry[] = [
     id: "skins",
     icon: "M8 3 2 7l3 5 2-1v10h10V11l2 1 3-5-6-4a4 4 0 0 1-8 0Z",
     labelKey: "menu.skins",
-  },
-  {
-    id: "motions",
-    icon: "M13 5a2 2 0 1 1 4 0 2 2 0 0 1-4 0 M4 11l4-3 5 2 3 4 5-1 M13 10l-3 5 5 2 2 5 M10 15l-3 5H2",
-    labelKey: "menu.motions",
   },
   {
     id: "settings",

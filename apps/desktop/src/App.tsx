@@ -16,11 +16,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { configApi } from "./api/configClient";
-import { skinsApi, type SkinSummary } from "./api/skinsClient";
+import { resolveSkinModelUrl, skinsApi, type SkinSummary } from "./api/skinsClient";
+import { LIVE2D_SAMPLE_URLS } from "./character/live2d/live2dDriver";
 import { subscribeRuntimePort } from "./api/sidecarRuntime";
 import { CharacterMenu, type MenuItemId } from "./components/CharacterMenu";
 import { Live2DStage } from "./components/Live2DStage";
-import { VrmStage } from "./components/VrmStage";
 import { EVENT_STAGE_PREFS_CHANGED, loadStagePrefs, type StagePrefs } from "./character/stagePrefs";
 import { ChatToggle } from "./components/ChatToggle";
 import { HistoryPanel } from "./components/HistoryPanel";
@@ -40,7 +40,6 @@ import { useI18n } from "./i18n";
 import { applyCharacterLayout } from "./layout/applyWindowLayout";
 import {
   FALLBACK_LAYOUT,
-  VRM_TOP_HEADROOM_RATIO,
   computeCharacterLayout,
   type CharacterLayout,
 } from "./layout/characterLayout";
@@ -87,11 +86,6 @@ export default function App() {
   // 切换为按模型包围盒推导的布局并同步 OS 窗口（dev:web 下 no-op）
   const [layout, setLayout] = useState<CharacterLayout>(FALLBACK_LAYOUT);
   const handleStageFallback = useCallback(() => setLayout(FALLBACK_LAYOUT), []);
-  const handleVrmModelReady = useCallback(
-    (modelWidth: number, modelHeight: number) =>
-      setLayout(computeCharacterLayout(modelWidth, modelHeight, undefined, VRM_TOP_HEADROOM_RATIO)),
-    [],
-  );
   const handleLive2DModelReady = useCallback(
     (modelWidth: number, modelHeight: number) =>
       // 全身展示预留 36% 纵向高度余量（~380px 舞台高），让全身站立时五官与裙摆都清晰舒展
@@ -296,27 +290,20 @@ export default function App() {
           透明区域不再拖窗/唤起；窗口层透明区鼠标穿透见 useCursorPassthrough）。
           气泡区放在拖拽区外，避免点击气泡误触发拖动 */}
       <div className="app__stage">
-        {stagePrefs.renderer === "live2d" ? (
-          <Live2DStage
-            sampleId={stagePrefs.live2dSample}
-            interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
-            onActivate={() => setChatOpen(true)}
-            onContextMenu={(x, y) => setMenu({ x, y })}
-            onModelReady={handleLive2DModelReady}
-            onFallback={handleStageFallback}
-            onHitTestReady={handleHitTestReady}
-          />
-        ) : (
-          <VrmStage
-            skin={activeSkin}
-            interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
-            onActivate={() => setChatOpen(true)}
-            onContextMenu={(x, y) => setMenu({ x, y })}
-            onModelReady={handleVrmModelReady}
-            onFallback={handleStageFallback}
-            onHitTestReady={handleHitTestReady}
-          />
-        )}
+        <Live2DStage
+          modelUrl={
+            activeSkin
+              ? resolveSkinModelUrl(activeSkin)
+              : LIVE2D_SAMPLE_URLS[stagePrefs.live2dSample]
+          }
+          skinLabel={activeSkin ? activeSkin.name : stagePrefs.live2dSample}
+          interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
+          onActivate={() => setChatOpen(true)}
+          onContextMenu={(x, y) => setMenu({ x, y })}
+          onModelReady={handleLive2DModelReady}
+          onFallback={handleStageFallback}
+          onHitTestReady={handleHitTestReady}
+        />
       </div>
       <SpeechBubbleArea onRespondIntent={respondIntent} />
       <ToolActivity confirmTool={confirmTool} onStop={cancelRun} />

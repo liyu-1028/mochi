@@ -1,7 +1,9 @@
-"""角色导入：原始 VRM 文件或 ZIP 皮肤包。
+"""Live2D 角色导入：标准皮肤包或零配置 Live2D 模型压缩包（.zip）。
 
-zip 皮肤包：根或单层子目录内须有 skin.json，清单与资源文件校验通过后解包；
-**逐成员校验解包路径落在皮肤目录内（zip-slip 防护）**。
+zip 导入支持两种形态：
+1. 标准皮肤包：根或单层子目录内含 skin.json（resourceType="live2d"）；
+2. 零配置 Live2D 模型包：无 skin.json 但含 Cubism 3/4/5 `*.model3.json`，自动探测并生成 skin.json。
+**逐成员校验解包路径落在皮肤目录内（zip-slip 防护），跳过 macOS `__MACOSX/` 垃圾目录。**
 所有失败抛 HTTPException(422/409)，detail 为可读文案供前端直接展示。
 """
 
@@ -9,9 +11,9 @@ from __future__ import annotations
 
 import io
 import json
+import posixpath
 import re
 import shutil
-import struct
 import uuid
 import zipfile
 from pathlib import Path
@@ -22,100 +24,92 @@ from pydantic import ValidationError
 from ..paths import get_skins_dir
 from ..skin_manifest import SkinManifest
 
-MAX_ZIP_SIZE = 50 * 1024 * 1024
-MAX_ZIP_ENTRIES = 500
+MAX_ZIP_SIZE = 100 * 1024 * 1024
+MAX_ZIP_ENTRIES = 1000
 
 _ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 ZIP_MAGIC = b"PK\x03\x04"
-MAX_VRM_SIZE = 50 * 1024 * 1024
 
 
-def _read_vrm_meta(content: bytes) -> dict:
-    """校验自包含的 VRM 0.x/1.0 并读取模型元数据。"""
-    if len(content) > MAX_VRM_SIZE:
-        raise HTTPException(status_code=422, detail="VRM 文件过大（上限 50MB）")
+def _is_ignored_zip_entry(name: str) -> bool:
+    parts = [p for p in name.split("/") if p]
+    return not parts or parts[0] == "__MACOSX" or parts[-1] == ".DS_Store"
+
+
+def _resolve_zip_rel(prefix: str, rel: str) -> str:
+    clean_rel = rel.replace("\\", "/").lstrip("/")
+    if ".." in clean_rel.split("/"):
+        raise HTTPException(status_code=422, detail=f"Live2D 清单包含非法相对路径：{rel}")
+    joined = f"{prefix}/{clean_rel}" if prefix else clean_rel
+    return posixpath.normpath(joined)
+
+
+def _validate_live2d_zip(zf: zipfile.ZipFile, model_entry: str, names_set: set[str]) -> None:
+    """校验 Cubism 3/4/5 `*.model3.json` 清单及引用的核心 `.moc3` 与贴图文件均在 zip 内。"""
     try:
-        if len(content) < 20:
-            raise ValueError("文件不完整")
-        magic, version, length, json_length, chunk_type = struct.unpack_from("<4sIIII", content)
-        if magic != b"glTF" or version != 2 or length != len(content):
-            raise ValueError("不是有效的 VRM 二进制文件")
-        if chunk_type != 0x4E4F534A or json_length > len(content) - 20:
-            raise ValueError("模型 JSON 数据不完整")
-        document = json.loads(content[20 : 20 + json_length])
-        extensions = document.get("extensions", {})
-        vrm = extensions.get("VRMC_vrm") or extensions.get("VRM")
-        if not isinstance(vrm, dict):
-            raise ValueError("缺少 VRM 角色数据；普通 GLB 和 VRMA 动作不能作为角色导入")
-        bones = vrm.get("humanoid", {}).get("humanBones")
-        if not isinstance(bones, (dict, list)) or not bones:
-            raise ValueError("缺少 VRM 人形骨骼")
-        meta = vrm.get("meta", {})
-        if not isinstance(meta, dict):
-            raise ValueError("模型信息格式错误")
-        # Downloads and Studio exports embed their textures/buffers. Do not fetch external files.
-        for resource in document.get("buffers", []) + document.get("images", []):
-            uri = resource.get("uri", "")
-            if uri and (not isinstance(uri, str) or not uri.startswith("data:")):
-                raise ValueError("模型依赖外部资源，请导出包含贴图的完整 .vrm 文件")
-    except (ValueError, TypeError, AttributeError, UnicodeDecodeError, struct.error) as exc:
-        raise HTTPException(status_code=422, detail=f"VRM 校验失败：{exc}") from exc
+        doc = json.loads(zf.read(model_entry))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=422, detail=f"Live2D 清单解析失败：{exc}") from exc
 
-    return meta
-
-
-def import_vrm_skin(content: bytes, filename: str, skin_id: str | None, registry) -> SkinManifest:
-    """保存 VRM 原始资源及其署名。"""
-    meta = _read_vrm_meta(content)
-
-    def text(value) -> str:
-        return value.strip() if isinstance(value, str) else ""
-
-    authors = meta.get("authors", [])
-    credit = (
-        ", ".join(filter(None, (text(author) for author in authors)))
-        if isinstance(authors, list)
-        else ""
-    )
-    credit = credit or text(meta.get("author"))
-    license_info = text(meta.get("licenseUrl")) or text(meta.get("licenseName"))
-    other_license = text(meta.get("otherLicenseUrl"))
-    target_id = skin_id or f"vrm-{uuid.uuid4().hex[:12]}"
-    _reserve_skin_dir(target_id, registry)
-    manifest = SkinManifest(
-        id=target_id,
-        name=text(meta.get("name")) or text(meta.get("title")) or Path(filename).stem,
-        version=text(meta.get("version")) or "1.0.0",
-        resourceType="vrm",
-        modelFile="model.vrm",
-        license=" · ".join(filter(None, (license_info, other_license))),
-        credits={"model": credit} if credit else {},
-    )
-    skin_dir = get_skins_dir() / target_id
-    skin_dir.mkdir(parents=True, exist_ok=False)
-    try:
-        (skin_dir / "model.vrm").write_bytes(content)
-        (skin_dir / "skin.json").write_text(
-            json.dumps(manifest.model_dump(by_alias=True), ensure_ascii=False, indent=2),
-            encoding="utf-8",
+    if not isinstance(doc, dict):
+        raise HTTPException(status_code=422, detail="Live2D 清单格式错误：根节点必须为 JSON 对象")
+    refs = doc.get("FileReferences")
+    if not isinstance(refs, dict):
+        raise HTTPException(
+            status_code=422,
+            detail="不是有效的 Cubism 3/4/5 Live2D 模型（缺少 FileReferences）",
         )
-    except OSError:
-        shutil.rmtree(skin_dir, ignore_errors=True)
-        raise
-    registry.add_user_skin(manifest)
-    return manifest
+    model_dir = model_entry.rsplit("/", 1)[0] if "/" in model_entry else ""
+
+    moc = refs.get("Moc")
+    if not isinstance(moc, str) or not moc.strip():
+        raise HTTPException(status_code=422, detail="Live2D 清单缺少 Moc 模型文件引用")
+    moc_entry = _resolve_zip_rel(model_dir, moc)
+    if moc_entry not in names_set:
+        raise HTTPException(status_code=422, detail=f"zip 内缺少 Live2D 核心文件：{moc}")
+
+    textures = refs.get("Textures")
+    if not isinstance(textures, list) or not textures:
+        raise HTTPException(status_code=422, detail="Live2D 清单缺少 Textures 贴图列表")
+    for tex in textures:
+        if not isinstance(tex, str) or not tex.strip():
+            raise HTTPException(status_code=422, detail="Live2D 贴图引用格式无效")
+        tex_entry = _resolve_zip_rel(model_dir, tex)
+        if tex_entry not in names_set:
+            raise HTTPException(status_code=422, detail=f"zip 内缺少 Live2D 贴图文件：{tex}")
 
 
-def _assert_safe_paths(zf: zipfile.ZipFile, target_dir) -> None:
-    """zip-slip 防护：任何成员解出 target_dir 之外即拒绝（ADR-0006 D8）。
-
-    须在创建目录前调用，失败不残留空皮肤目录。
-    """
+def _assert_safe_paths(zf: zipfile.ZipFile, target_dir: Path) -> None:
+    """zip-slip 防护：任何成员解出 target_dir 之外即拒绝。"""
     base = target_dir.resolve()
     for name in zf.namelist():
         resolved = (base / name).resolve()
         if resolved != base and not resolved.is_relative_to(base):
             raise HTTPException(status_code=422, detail=f"zip 包含越权路径：{name}")
+
+
+def _extract_safe(zf: zipfile.ZipFile, skin_dir: Path, prefix: str) -> None:
+    """安全解包 zip 并剥离单层前缀目录（跳过 `__MACOSX` 与 `.DS_Store`）。"""
+    prefix_slash = f"{prefix}/" if prefix else ""
+    base = skin_dir.resolve()
+    skin_dir.mkdir(parents=True, exist_ok=False)
+    try:
+        for info in zf.infolist():
+            name = info.filename
+            if info.is_dir() or _is_ignored_zip_entry(name):
+                continue
+            if prefix_slash and not name.startswith(prefix_slash):
+                continue
+            rel = name[len(prefix_slash) :] if prefix_slash else name
+            dest = (base / rel).resolve()
+            if dest != base and not dest.is_relative_to(base):
+                raise HTTPException(status_code=422, detail=f"zip 包含越权路径：{name}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+    except Exception:
+        shutil.rmtree(skin_dir, ignore_errors=True)
+        raise
 
 
 def _reserve_skin_dir(skin_id: str, registry) -> None:
@@ -127,8 +121,13 @@ def _reserve_skin_dir(skin_id: str, registry) -> None:
         raise HTTPException(status_code=409, detail=f"皮肤 ID 已存在：{skin_id}")
 
 
-def import_zip_skin(content: bytes, skin_id: str | None, registry) -> SkinManifest:
-    """zip 皮肤包导入（3.5）：skin.json 须在根或单层子目录内。"""
+def import_zip_skin(
+    content: bytes,
+    skin_id: str | None,
+    registry,
+    filename: str | None = None,
+) -> SkinManifest:
+    """Live2D zip 皮肤包导入：支持含 skin.json 的包，或零配置原生 `.model3.json` 压缩包。"""
     if len(content) > MAX_ZIP_SIZE:
         raise HTTPException(
             status_code=422, detail=f"文件过大（zip 上限 {MAX_ZIP_SIZE // 1024 // 1024}MB）"
@@ -138,62 +137,84 @@ def import_zip_skin(content: bytes, skin_id: str | None, registry) -> SkinManife
     except zipfile.BadZipFile:
         raise HTTPException(status_code=422, detail="不是有效的 zip 文件") from None
 
-    names = zf.namelist()
-    if len(names) > MAX_ZIP_ENTRIES:
+    all_names = zf.namelist()
+    if len(all_names) > MAX_ZIP_ENTRIES:
         raise HTTPException(status_code=422, detail=f"zip 条目过多（上限 {MAX_ZIP_ENTRIES}）")
-    manifest_entry = next((n for n in names if n.endswith("skin.json") and n.count("/") <= 1), None)
-    if manifest_entry is None:
-        raise HTTPException(status_code=422, detail="zip 内缺少 skin.json（须位于根或单层目录内）")
 
-    try:
-        raw = json.loads(zf.read(manifest_entry))
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=422, detail=f"skin.json 校验失败：{exc}") from exc
-    if isinstance(raw, dict) and raw.get("resourceType", raw.get("resource_type")) in (
-        "static",
-        "live2d",
-    ):
-        raise HTTPException(status_code=422, detail="此角色包的格式已下线，请导入 VRM 角色")
-    try:
-        manifest = SkinManifest.model_validate(raw)
-    except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=f"skin.json 校验失败：{exc}") from exc
+    names = [n for n in all_names if not _is_ignored_zip_entry(n)]
+    names_set = set(names)
+    manifest_entry = next(
+        (n for n in names if n.endswith("skin.json") and n.count("/") <= 1),
+        None,
+    )
+
+    synthesized = False
+    if manifest_entry is not None:
+        try:
+            raw = json.loads(zf.read(manifest_entry))
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=422, detail=f"skin.json 校验失败：{exc}") from exc
+        if isinstance(raw, dict) and raw.get("resourceType", raw.get("resource_type")) in (
+            "static",
+            "vrm",
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="此角色包的格式已下线，请导入 Live2D 角色（包含 .model3.json 的 .zip 压缩包）",
+            )
+        try:
+            manifest = SkinManifest.model_validate(raw)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=f"skin.json 校验失败：{exc}") from exc
+        prefix = manifest_entry.rsplit("/", 1)[0] if "/" in manifest_entry else ""
+    else:
+        model3_candidates = sorted(
+            (n for n in names if n.lower().endswith(".model3.json") and n.count("/") <= 2),
+            key=lambda s: (s.count("/"), len(s)),
+        )
+        if not model3_candidates:
+            raise HTTPException(
+                status_code=422,
+                detail="zip 内缺少 skin.json 或 Live2D 模型清单（*.model3.json）",
+            )
+        model3_entry = model3_candidates[0]
+        prefix = model3_entry.rsplit("/", 1)[0] if "/" in model3_entry else ""
+        model3_filename = model3_entry.rsplit("/", 1)[-1]
+        stem = model3_filename[: -len(".model3.json")] or (
+            Path(filename).stem if filename else "Live2D"
+        )
+        generated_id = skin_id or f"l2d-{uuid.uuid4().hex[:12]}"
+        manifest = SkinManifest(
+            id=generated_id,
+            name=stem,
+            version="1.0.0",
+            resourceType="live2d",
+            modelFile=model3_filename,
+            license="User Imported Live2D Model",
+        )
+        synthesized = True
 
     target_id = skin_id or manifest.id
     _reserve_skin_dir(target_id, registry)
     original_id = manifest.id
     if target_id != original_id:
-        # skin_id 表单覆盖：清单 id 与目录名保持一致（注册表按 manifest.id 登记）
         manifest = manifest.model_copy(update={"id": target_id})
 
-    prefix = manifest_entry.rsplit("/", 1)[0] if "/" in manifest_entry else ""
-
-    def _resolve(rel: str) -> str:
-        return f"{prefix}/{rel}" if prefix else rel
-
-    model_entry = _resolve(manifest.model_file)
-    if model_entry not in names:
+    model_entry = _resolve_zip_rel(prefix, manifest.model_file)
+    if model_entry not in names_set:
         raise HTTPException(status_code=422, detail=f"zip 内缺少模型文件：{manifest.model_file}")
 
     skin_dir = get_skins_dir() / target_id
     _assert_safe_paths(zf, skin_dir)
-    if zf.getinfo(model_entry).file_size > MAX_VRM_SIZE:
-        raise HTTPException(status_code=422, detail="VRM 文件过大（上限 50MB）")
-    _read_vrm_meta(zf.read(model_entry))
-    skin_dir.mkdir(parents=True, exist_ok=False)
-    zf.extractall(skin_dir)
-    if prefix:
-        # 单层子目录打包：提升到皮肤根目录，保持 <skins>/<id>/skin.json 约定
-        nested = skin_dir / prefix
-        for child in nested.iterdir():
-            shutil.move(str(child), str(skin_dir / child.name))
-        shutil.rmtree(nested, ignore_errors=True)
+    _validate_live2d_zip(zf, model_entry, names_set)
+    _extract_safe(zf, skin_dir, prefix)
 
-    if target_id != original_id:
-        # zip 内 skin.json 携带原始 id：解包后覆写为与目录名一致的副本
+    if synthesized or target_id != original_id:
         (skin_dir / "skin.json").write_text(
             json.dumps(
-                manifest.model_dump(by_alias=True, exclude_none=True), ensure_ascii=False, indent=2
+                manifest.model_dump(by_alias=True, exclude_none=True),
+                ensure_ascii=False,
+                indent=2,
             ),
             encoding="utf-8",
         )

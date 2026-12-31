@@ -1,4 +1,4 @@
-"""VRM 角色清单与装扮列表类型。清单采用 camelCase，兼容已有 snake_case 字段。"""
+"""Live2D 角色清单与装扮列表类型。清单采用 camelCase，兼容已有 snake_case 字段。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .events import ACTION_CHANNELS, SEMANTIC_ACTIONS
 
-ResourceType = Literal["vrm"]
+ResourceType = Literal["live2d"]
 SkinSource = Literal["builtin", "user"]
 
 # 皮肤 id：小写字母/数字开头，可含连字符，≤32 字符（目录名安全）。

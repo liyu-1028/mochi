@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { computeBlinkStats, computeCyclicity } from "./lifeformMetrics";
 import { BlinkController, BLINK_CLOSE_SEC, BLINK_TOTAL_SEC } from "./blink";
 import { HierarchicalGazeController } from "./gaze";
-import { BreathingController } from "./vrm/breathing";
-import { ProceduralLifeController } from "./vrm/proceduralLife";
+import { BreathingController } from "./breathing";
+import { ProceduralLifeController } from "./proceduralLife";
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;

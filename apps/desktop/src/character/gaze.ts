@@ -9,7 +9,7 @@
  * - 颈/肩：更慢二阶跟随（f≈1.8 Hz, ζ≈1.0）；
  * - 眼睑随垂直视线联动；大幅转移（>15°）回报转移角度供 BlinkController 耦合眨眼。
  */
-import { DelayedSecondOrderScalar } from "./vrm/followThrough";
+import { DelayedSecondOrderScalar } from "./followThrough";
 
 /** 灵敏度：光标到舞台边缘时眼球约到 60% 行程，观感更自然 */
 export const GAZE_SENSITIVITY = 0.6;

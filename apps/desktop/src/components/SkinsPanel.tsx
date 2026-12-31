@@ -7,7 +7,7 @@
  * 可读）；用户皮肤可删（confirm 二次确认）。致谢区跟随当前皮肤。
  * PNG「图片即皮肤」导入已随静态皮肤类型下线移除（2026-09-28）。
  */
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type DragEvent } from "react";
 import { emit } from "@tauri-apps/api/event";
 import { configApi } from "../api/configClient";
 import { skinsApi, type SkinSummary } from "../api/skinsClient";
@@ -68,10 +68,7 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
     }
   }
 
-  async function handleImport(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = ""; // 允许重新选同一文件
-    if (!file) return;
+  async function importFile(file: File) {
     setImporting(true);
     setError(null);
     try {
@@ -83,6 +80,20 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
     } finally {
       setImporting(false);
     }
+  }
+
+  async function handleImport(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // 允许重新选同一文件
+    if (!file) return;
+    await importFile(file);
+  }
+
+  function handleDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    if (importing) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) void importFile(file);
   }
 
   async function handleDelete(skinId: string) {
@@ -100,7 +111,12 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
 
   return (
     <div className="settings-overlay" onClick={onClose}>
-      <div className="settings skins" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="settings skins"
+        onClick={(e) => e.stopPropagation()}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={handleDrop}
+      >
         {/* data-tauri-drag-region：无边框面板窗口以头部为拖拽区（button 子元素自动豁免） */}
         <header className="settings__header" data-tauri-drag-region>
           <h2>{t("skins.title")}</h2>
@@ -192,7 +208,7 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
             {importing ? t("skins.importing") : t("skins.import")}
             <input
               type="file"
-              accept=".vrm,.zip"
+              accept=".zip"
               aria-label={t("skins.importFile")}
               hidden
               disabled={importing}
@@ -208,7 +224,7 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
             <p className="skins__hint">{t("skins.downloadHint")}</p>
             <div className="skins__links">
               <a
-                href="https://hub.vroid.com/"
+                href="https://nizima.com/"
                 target="_blank"
                 rel="noreferrer"
                 onClick={(e) => {
@@ -216,10 +232,10 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
                   void openExternal(e.currentTarget.href);
                 }}
               >
-                VRoid Hub ↗
+                nizima (Live2D) ↗
               </a>
               <a
-                href="https://booth.pm/en/search/VRM"
+                href="https://booth.pm/en/search/Live2D"
                 target="_blank"
                 rel="noreferrer"
                 onClick={(e) => {
@@ -229,14 +245,8 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
               >
                 BOOTH ↗
               </a>
-            </div>
-          </div>
-          <div className="skins__guide-card">
-            <strong>{t("skins.createTitle")}</strong>
-            <p className="skins__hint">{t("skins.createHint")}</p>
-            <div className="skins__links">
               <a
-                href="https://vroid.com/en/studio"
+                href="https://www.live2d.com/en/download/sample-data/"
                 target="_blank"
                 rel="noreferrer"
                 onClick={(e) => {
@@ -244,7 +254,24 @@ export function SkinsPanel({ onClose, onSkinActivated }: SkinsPanelProps) {
                   void openExternal(e.currentTarget.href);
                 }}
               >
-                VRoid Studio ↗
+                Live2D 官方样板 ↗
+              </a>
+            </div>
+          </div>
+          <div className="skins__guide-card">
+            <strong>{t("skins.createTitle")}</strong>
+            <p className="skins__hint">{t("skins.createHint")}</p>
+            <div className="skins__links">
+              <a
+                href="https://www.live2d.com/en/cubism/download/editor/"
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternal(e.currentTarget.href);
+                }}
+              >
+                Live2D Cubism Editor ↗
               </a>
             </div>
           </div>

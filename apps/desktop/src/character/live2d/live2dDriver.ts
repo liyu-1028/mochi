@@ -11,6 +11,11 @@ import * as PIXI from "pixi.js";
 import type { Live2DModel as Live2DModelType } from "pixi-live2d-display-lipsyncpatch/cubism4";
 import type { TouchZone } from "../reflexRules";
 import {
+  classifyLive2DHitZone,
+  probeLive2DCapabilities,
+  type Live2DModelCapabilities,
+} from "./live2dCapabilities";
+import {
   computeLive2DTransform,
   type HybridViewMode,
   type Live2DParamValues,
@@ -89,6 +94,13 @@ interface InternalModelLike {
   originalWidth: number;
   originalHeight: number;
   eyeBlink?: unknown;
+  hitAreas?: Record<string, unknown>;
+  motionManager?: {
+    definitions?: Record<string, unknown>;
+    expressionManager?: {
+      definitions?: Array<{ Name?: string; name?: string }>;
+    };
+  };
   on(event: string, fn: () => void): void;
   off?(event: string, fn: () => void): void;
 }
@@ -96,7 +108,7 @@ interface InternalModelLike {
 export class Live2DDriver {
   private readonly app: PIXI.Application;
   private model: Live2DModelType | null = null;
-  private availableParams = new Set<string>();
+  private capabilities: Live2DModelCapabilities | null = null;
   private physicsRef: CubismPhysicsLike | null = null;
   private pendingParams: Live2DParamValues | null = null;
   private lastDtSec = 1 / 60;
@@ -130,7 +142,15 @@ export class Live2DDriver {
     return this.app.view as HTMLCanvasElement;
   }
 
-  async loadModel(modelUrl: string): Promise<{ width: number; height: number }> {
+  get modelCapabilities(): Live2DModelCapabilities | null {
+    return this.capabilities;
+  }
+
+  async loadModel(modelUrl: string): Promise<{
+    width: number;
+    height: number;
+    capabilities: Live2DModelCapabilities;
+  }> {
     if (this.disposed) throw new Error("Live2DDriver already disposed");
     const Live2DModel = await loadLive2DModelClass();
     if (this.disposed) throw new Error("Live2DDriver disposed during runtime load");
@@ -140,7 +160,7 @@ export class Live2DDriver {
       this.model.destroy();
       this.model = null;
       this.physicsRef = null;
-      this.availableParams.clear();
+      this.capabilities = null;
     }
 
     const model = await Live2DModel.from(modelUrl, {
@@ -160,56 +180,29 @@ export class Live2DDriver {
       internal.physics = undefined;
     }
 
-    // 探测该模型实际拥有的参数 ID
-    const probeKeys: Array<keyof Live2DParamValues> = [
-      "ParamAngleX",
-      "ParamAngleY",
-      "ParamAngleZ",
-      "ParamBodyAngleX",
-      "ParamBodyAngleY",
-      "ParamBodyAngleZ",
-      "ParamEyeBallX",
-      "ParamEyeBallY",
-      "ParamEyeLOpen",
-      "ParamEyeROpen",
-      "ParamEyeLSmile",
-      "ParamEyeRSmile",
-      "ParamBrowLY",
-      "ParamBrowRY",
-      "ParamBrowLAngle",
-      "ParamBrowRAngle",
-      "ParamBrowLForm",
-      "ParamBrowRForm",
-      "ParamMouthForm",
-      "ParamMouthOpenY",
-      "ParamCheek",
-      "ParamBreath",
-      "ParamShoulder",
-      "ParamA",
-      "ParamMouthUp",
-      "ParamMouthDown",
-      "ParamMouthAngry",
-      "ParamLeftShoulderUp",
-      "ParamRightShoulderUp",
-      "ParamEyeEffect",
-    ];
-    for (const id of probeKeys) {
-      try {
-        if (internal.coreModel.getParameterIndex(id) >= 0) {
-          this.availableParams.add(id);
-        }
-      } catch {
-        // 忽略个别模型不支持的查询
-      }
-    }
+    const exprDefs = internal.motionManager?.expressionManager?.definitions ?? [];
+    const expressionNames = exprDefs
+      .map((d) => d?.Name ?? d?.name ?? "")
+      .filter((n): n is string => Boolean(n));
+    const motionGroups = Object.keys(internal.motionManager?.definitions ?? {});
+    const hitAreaNames = Object.keys(internal.hitAreas ?? {});
+
+    const caps = probeLive2DCapabilities(internal.coreModel, {
+      expressionNames,
+      motionGroups,
+      hitAreaNames,
+    });
+    this.capabilities = caps;
+
+    const paramEntries = Object.entries(caps.paramMap) as Array<[keyof Live2DParamValues, string]>;
 
     internal.on("beforeModelUpdate", () => {
       if (!this.pendingParams) return;
       const core = internal.coreModel;
-      for (const id of this.availableParams) {
-        const val = this.pendingParams[id as keyof Live2DParamValues];
+      for (const [canonicalKey, actualId] of paramEntries) {
+        const val = this.pendingParams[canonicalKey];
         if (Number.isFinite(val)) {
-          core.setParameterValueById(id, val, 1);
+          core.setParameterValueById(actualId, val, 1);
         }
       }
       // 关键：在所有生命参数写完之后再跑原生发丝/衣物物理求解
@@ -224,6 +217,7 @@ export class Live2DDriver {
     return {
       width: internal.originalWidth || 1000,
       height: internal.originalHeight || 1200,
+      capabilities: caps,
     };
   }
 
@@ -282,14 +276,16 @@ export class Live2DDriver {
       return null;
     }
 
-    // 随全身（ambient）/ 特写（companion）构图自适应划分头顶 / 脸颊 / 躯干
+    // 先尝试模型原生 HitArea 命中，再结合可见轮廓比例做头/脸/身归类
+    let hitAreas: string[] = [];
+    try {
+      hitAreas = this.model.hitTest(localX, localY) ?? [];
+    } catch {
+      hitAreas = [];
+    }
     const visibleH = Math.max(1, Math.min(rect.height, bottom) - top);
     const relY = (localY - top) / visibleH;
-    const headCutoff = this.hybridMode === "companion" ? 0.26 : 0.19;
-    const faceCutoff = this.hybridMode === "companion" ? 0.48 : 0.33;
-    if (relY < headCutoff) return "Head";
-    if (relY < faceCutoff) return "Face";
-    return "Body";
+    return classifyLive2DHitZone(hitAreas, relY, this.hybridMode);
   }
 
   dispose(): void {
@@ -300,7 +296,7 @@ export class Live2DDriver {
       this.model = null;
     }
     this.physicsRef = null;
-    this.availableParams.clear();
+    this.capabilities = null;
     const view = this.app.view as HTMLCanvasElement;
     this.app.destroy(true, { children: true, texture: true, baseTexture: true });
     if (view.parentElement) view.parentElement.removeChild(view);

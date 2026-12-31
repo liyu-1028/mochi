@@ -20,8 +20,8 @@ def _manifest(actions: list[SkinAction] | None = None, **kwargs) -> SkinManifest
     payload = {
         "id": "test-skin",
         "name": "测试皮肤",
-        "resourceType": "vrm",
-        "modelFile": "model.vrm",
+        "resourceType": "live2d",
+        "modelFile": "model.model3.json",
         **kwargs,
     }
     if actions is not None:

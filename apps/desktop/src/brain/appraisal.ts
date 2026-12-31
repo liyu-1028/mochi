@@ -6,7 +6,7 @@
  * - 例如被戳：亲密且空闲时偏玩闹/惊讶；疏远、正在专注项目或连戳≥3次时转为烦躁/生气。
  */
 import type { PadVector, RelationState } from "../api/selfStateClient";
-import type { EmotionPrototype } from "../character/vrm/expressionPrototypes";
+import type { EmotionPrototype } from "../character/expressionPrototypes";
 
 export type AppraisalEventKind =
   | "pet_head"

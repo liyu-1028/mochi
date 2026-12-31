@@ -24,11 +24,7 @@ import { focusGuard } from "../brain/focusGuard";
 import { LifeformRuntime } from "../brain/lifeformRuntime";
 import { BlinkController } from "../character/blink";
 import { HierarchicalGazeController, normalizeGaze, type StageRect } from "../character/gaze";
-import {
-  LIVE2D_SAMPLE_URLS,
-  Live2DDriver,
-  type Live2DSampleId,
-} from "../character/live2d/live2dDriver";
+import { Live2DDriver } from "../character/live2d/live2dDriver";
 import {
   computeLive2DParamTargets,
   Live2DParamSmoother,
@@ -36,7 +32,7 @@ import {
 } from "../character/live2d/live2dParamMapper";
 import { MOUTH_CLOSED, onDelta, stepMouth, volumeToOpen } from "../character/mouth";
 import { ttsPlayer } from "../character/ttsPlayer";
-import { BreathingController } from "../character/vrm/breathing";
+import { BreathingController } from "../character/breathing";
 import { getCursor, reportCursor } from "../passthrough/cursorTracker";
 import { useConversation } from "../store/conversation";
 import { useTTSState } from "../hooks/useTTS";
@@ -45,7 +41,10 @@ import { CharacterBadge } from "./CharacterBadge";
 import { EVENT_LIFEFORM_PREFS_CHANGED } from "./LifeformSettings";
 
 export interface Live2DStageProps {
-  sampleId: Live2DSampleId;
+  /** Live2D `.model3.json` 入口 URL（支持内置 `/live2d/...` 与用户导入 `/user-skins/...`） */
+  modelUrl: string;
+  /** 仅用于开发态观测展示 */
+  skinLabel?: string;
   interactionOpen: boolean;
   onActivate: () => void;
   onContextMenu: (x: number, y: number) => void;
@@ -57,7 +56,8 @@ export interface Live2DStageProps {
 const CLICK_DRAG_THRESHOLD = 4;
 
 export function Live2DStage({
-  sampleId,
+  modelUrl,
+  skinLabel,
   interactionOpen,
   onActivate,
   onContextMenu,
@@ -119,7 +119,7 @@ export function Live2DStage({
     ro.observe(el);
 
     void driver
-      .loadModel(LIVE2D_SAMPLE_URLS[sampleId])
+      .loadModel(modelUrl)
       .then((dims) => {
         if (!alive) return;
         setReady(true);
@@ -139,7 +139,7 @@ export function Live2DStage({
       driverRef.current = null;
       driver.dispose();
     };
-  }, [sampleId, onModelReady, onFallback]);
+  }, [modelUrl, onModelReady, onFallback]);
 
   // 2. 命中判定回调：空白透明区域穿透到桌面，角色本体可点击互动
   useEffect(() => {
@@ -217,7 +217,8 @@ export function Live2DStage({
       if (import.meta.env.DEV) {
         (window as unknown as Record<string, unknown>).__mochiLifeform = {
           renderer: "live2d",
-          sample: sampleId,
+          skin: skinLabel ?? modelUrl,
+          capabilities: driverRef.current?.modelCapabilities ?? null,
           hybridMode: hybridModeRef.current,
           behavior: snap.behavior,
           activity: snap.activityWord,
@@ -273,7 +274,7 @@ export function Live2DStage({
       void rt.shutdown().catch(() => undefined);
       lifeformRef.current = null;
     };
-  }, [ready, sampleId]);
+  }, [ready, modelUrl, skinLabel]);
 
   // 6. 60/30 FPS 实时渲染与生命参数驱动循环
   useEffect(() => {

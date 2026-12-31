@@ -1,12 +1,8 @@
 /**
- * behaviorGraph —— MVL 11 项行为状态机与关键姿态映射（S3-2，设计 §5.5）。
+ * behaviorGraph —— MVL 11 项行为状态机（渲染无关，直连 Live2D 参数与物理表现层）。
  *
- * 每个行为显式定义进入(enter) → 循环(loop，含变体不连重复) → 退出(exit) / 被打断(interrupt)，
- * 并直连 S0 的 25 个 `MVL_KEY_POSES` 与 `PropAnchor` 书本挂点。
+ * 每个行为显式定义进入(enter) → 循环(loop，含变体不连重复) → 退出(exit) / 被打断(interrupt)。
  */
-import { MVL_KEY_POSES } from "../character/vrm/poses/mvlPoses";
-import type { KeyPoseDef } from "../character/vrm/poses/types";
-import type { PropId } from "../character/vrm/propAnchor";
 
 export type BehaviorId =
   | "stand_idle"
@@ -32,22 +28,14 @@ export interface BehaviorSpec {
   switchCost: number;
   /** 是否允许被软打断抢占 */
   softInterruptible: boolean;
-  /** 姿态阶段映射 */
-  enterPoseId?: string;
-  loopPoseIds: readonly string[];
-  exitPoseId?: string;
-  interruptPoseId?: string;
-  /** 配套轻量 3D 挂点道具 */
-  prop?: PropId;
+  /** 进入/退出过渡时长（ms） */
+  enterMs?: number;
+  exitMs?: number;
+  /** 循环变体数量与单变体停留基准时长（ms） */
+  loopVariants: number;
+  loopHoldMs: number;
   /** 拒绝或活动时的简短可读短语（状态面板与具身快照使用） */
   activityWord: string;
-}
-
-const POSE_BY_ID = new Map<string, KeyPoseDef>(MVL_KEY_POSES.map((p) => [p.id, p]));
-
-export function getKeyPoseById(id: string | undefined): KeyPoseDef | null {
-  if (!id) return null;
-  return POSE_BY_ID.get(id) ?? null;
 }
 
 export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
@@ -57,7 +45,8 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 5000,
     switchCost: 2,
     softInterruptible: true,
-    loopPoseIds: ["stand_idle:relaxed", "stand_idle:weight_left", "stand_idle:hands_behind"],
+    loopVariants: 3,
+    loopHoldMs: 6500,
     activityWord: "在发呆",
   },
   sit_idle: {
@@ -66,9 +55,10 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 7000,
     switchCost: 6,
     softInterruptible: true,
-    enterPoseId: "sit_idle:enter",
-    loopPoseIds: ["sit_idle:hands_lap", "sit_idle:hand_side", "sit_idle:lean_forward"],
-    exitPoseId: "sit_idle:exit",
+    enterMs: 750,
+    exitMs: 750,
+    loopVariants: 3,
+    loopHoldMs: 7000,
     activityWord: "坐着歇会儿",
   },
   doze: {
@@ -77,10 +67,10 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 8000,
     switchCost: 8,
     softInterruptible: false,
-    enterPoseId: "doze:enter",
-    loopPoseIds: ["doze:loop_stand", "doze:loop_sit"],
-    exitPoseId: "doze:exit",
-    interruptPoseId: "doze:interrupt",
+    enterMs: 900,
+    exitMs: 800,
+    loopVariants: 2,
+    loopHoldMs: 8000,
     activityWord: "在打盹",
   },
   head_tilt: {
@@ -89,7 +79,8 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 3200,
     switchCost: 1,
     softInterruptible: true,
-    loopPoseIds: ["head_tilt:curious"],
+    loopVariants: 1,
+    loopHoldMs: 3600,
     activityWord: "好奇张望",
   },
   read_book: {
@@ -98,10 +89,10 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 8000,
     switchCost: 10,
     softInterruptible: false,
-    enterPoseId: "read_book:enter",
-    loopPoseIds: ["read_book:loop_hold", "read_book:loop_turn_page"],
-    exitPoseId: "read_book:exit",
-    prop: "book",
+    enterMs: 800,
+    exitMs: 800,
+    loopVariants: 2,
+    loopHoldMs: 6000,
     activityWord: "在看书",
   },
   petted: {
@@ -110,9 +101,10 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 1400,
     switchCost: 0,
     softInterruptible: false,
-    enterPoseId: "petted:enter",
-    loopPoseIds: ["petted:loop"],
-    exitPoseId: "petted:exit",
+    enterMs: 300,
+    exitMs: 400,
+    loopVariants: 1,
+    loopHoldMs: 1500,
     activityWord: "正被摸头",
   },
   poked: {
@@ -121,8 +113,8 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 900,
     switchCost: 0,
     softInterruptible: false,
-    loopPoseIds: ["poked:interrupt"],
-    interruptPoseId: "poked:interrupt",
+    loopVariants: 1,
+    loopHoldMs: 900,
     activityWord: "被戳了一下",
   },
   drag_dangle: {
@@ -131,7 +123,8 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 250,
     switchCost: 0,
     softInterruptible: false,
-    loopPoseIds: ["drag_dangle:relaxed", "drag_dangle:squirm"],
+    loopVariants: 2,
+    loopHoldMs: 1600,
     activityWord: "被拎起来了",
   },
   land_cushion: {
@@ -140,7 +133,8 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 450,
     switchCost: 0,
     softInterruptible: false,
-    loopPoseIds: ["land_cushion:impact"],
+    loopVariants: 1,
+    loopHoldMs: 450,
     activityWord: "刚落地稳住",
   },
   refuse_tired: {
@@ -149,9 +143,10 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 8000,
     switchCost: 12,
     softInterruptible: false,
-    enterPoseId: "doze:enter",
-    loopPoseIds: ["doze:loop_sit", "doze:loop_stand"],
-    exitPoseId: "doze:exit",
+    enterMs: 900,
+    exitMs: 800,
+    loopVariants: 2,
+    loopHoldMs: 8000,
     activityWord: "太困了想先歇会儿",
   },
   refuse_annoyed: {
@@ -160,7 +155,8 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
     minDwellMs: 6000,
     switchCost: 10,
     softInterruptible: false,
-    loopPoseIds: ["poked:interrupt"],
+    loopVariants: 1,
+    loopHoldMs: 6000,
     activityWord: "有点烦先忙自己的",
   },
 };
@@ -168,14 +164,13 @@ export const MVL_BEHAVIORS: Record<BehaviorId, BehaviorSpec> = {
 export interface BehaviorMachineSnapshot {
   behavior: BehaviorId;
   phase: BehaviorPhase;
-  pose: KeyPoseDef | null;
-  prop: PropId | null;
-  /** 书本翻页等道具动画进度 [0, 1] */
+  variantIndex: number;
+  /** 看书翻页等周期节拍进度 [0, 1] */
   propAnimPhase: number;
   dwellMs: number;
 }
 
-/** 确定性行为状态机：自动推进 enter → loop（变体不连重复）→ exit，并输出当前姿态与道具相位。 */
+/** 确定性行为状态机：自动推进 enter → loop（变体不连重复）→ exit。 */
 export class BehaviorStateMachine {
   private current: BehaviorId = "stand_idle";
   private phase: BehaviorPhase = "loop";
@@ -199,14 +194,13 @@ export class BehaviorStateMachine {
     return this.totalDwellMs;
   }
 
-  /** 优雅切换到新行为（先走当前行为 exit 姿态再入新行为 enter）。 */
   transitionTo(next: BehaviorId): void {
     if (next === this.current && this.phase !== "exit") {
       this.pendingNext = null;
       return;
     }
     const spec = MVL_BEHAVIORS[this.current];
-    if (spec.exitPoseId && this.phase === "loop") {
+    if (spec.exitMs && this.phase === "loop") {
       this.pendingNext = next;
       this.phase = "exit";
       this.phaseElapsedMs = 0;
@@ -215,7 +209,6 @@ export class BehaviorStateMachine {
     this.enterImmediate(next);
   }
 
-  /** 硬打断：立即抢占（惊吓、拖拽、被戳、对话开始）。 */
   hardInterrupt(next: BehaviorId): void {
     this.pendingNext = null;
     this.enterImmediate(next);
@@ -224,7 +217,7 @@ export class BehaviorStateMachine {
   private enterImmediate(next: BehaviorId): void {
     this.current = next;
     const spec = MVL_BEHAVIORS[next];
-    this.phase = spec.enterPoseId ? "enter" : "loop";
+    this.phase = spec.enterMs ? "enter" : "loop";
     this.phaseElapsedMs = 0;
     this.totalDwellMs = 0;
     this.variantIdx = 0;
@@ -239,43 +232,29 @@ export class BehaviorStateMachine {
     const spec = MVL_BEHAVIORS[this.current];
 
     if (this.phase === "enter") {
-      const enterPose = getKeyPoseById(spec.enterPoseId);
-      const enterMs = (enterPose?.holdSeconds ?? 0.8) * 1000;
-      if (this.phaseElapsedMs >= enterMs) {
+      if (this.phaseElapsedMs >= (spec.enterMs ?? 800)) {
         this.phase = "loop";
         this.phaseElapsedMs = 0;
       }
     } else if (this.phase === "exit") {
-      const exitPose = getKeyPoseById(spec.exitPoseId);
-      const exitMs = (exitPose?.holdSeconds ?? 0.8) * 1000;
-      if (this.phaseElapsedMs >= exitMs) {
+      if (this.phaseElapsedMs >= (spec.exitMs ?? 800)) {
         const next = this.pendingNext ?? "stand_idle";
         this.pendingNext = null;
         this.enterImmediate(next);
       }
     } else if (this.phase === "loop") {
-      const activePose = getKeyPoseById(spec.loopPoseIds[this.variantIdx]);
-      // 抗循环：循环变体时长抖动 ±15%，且切换时不连续重复
-      const baseHoldMs = (activePose?.holdSeconds ?? 6) * 1000;
-      if (spec.loopPoseIds.length > 1 && this.phaseElapsedMs >= baseHoldMs) {
+      if (spec.loopVariants > 1 && this.phaseElapsedMs >= spec.loopHoldMs) {
         this.phaseElapsedMs = 0;
-        const candidates = spec.loopPoseIds
-          .map((_, idx) => idx)
-          .filter((idx) => idx !== this.variantIdx);
+        const candidates: number[] = [];
+        for (let idx = 0; idx < spec.loopVariants; idx += 1) {
+          if (idx !== this.variantIdx) candidates.push(idx);
+        }
         this.variantIdx =
           candidates[Math.floor(this.random() * candidates.length) % candidates.length] ?? 0;
       }
     }
 
-    const activeSpec = MVL_BEHAVIORS[this.current];
-    const poseId =
-      this.phase === "enter"
-        ? activeSpec.enterPoseId
-        : this.phase === "exit"
-          ? activeSpec.exitPoseId
-          : activeSpec.loopPoseIds[this.variantIdx];
-
-    if (this.current === "read_book" && poseId === "read_book:loop_turn_page") {
+    if (this.current === "read_book" && this.phase === "loop" && this.variantIdx === 1) {
       this.turnPagePhase = Math.min(1, this.phaseElapsedMs / 1800);
     } else {
       this.turnPagePhase = 0;
@@ -284,8 +263,7 @@ export class BehaviorStateMachine {
     return {
       behavior: this.current,
       phase: this.phase,
-      pose: getKeyPoseById(poseId),
-      prop: activeSpec.prop ?? null,
+      variantIndex: this.variantIdx,
       propAnimPhase: this.turnPagePhase,
       dwellMs: this.totalDwellMs,
     };

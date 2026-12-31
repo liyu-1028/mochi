@@ -7,7 +7,7 @@
  */
 import { resolveHttpBaseUrl } from "./configClient";
 
-export type ResourceTypeId = "vrm";
+export type ResourceTypeId = "live2d";
 export type SkinSource = "builtin" | "user";
 
 export type ActionKind = "oneshot" | "loop";
@@ -66,6 +66,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return undefined as T;
   }
   return resp.json() as Promise<T>;
+}
+
+/** 根据皮肤摘要解析 Live2D 模型入口 URL（兼容 built-in 相对路径与 user-skins 绝对 URL）。 */
+export function resolveSkinModelUrl(
+  skin: Pick<SkinSummary, "resourceBaseUrl" | "modelFile">,
+): string {
+  const base = skin.resourceBaseUrl.replace(/\/+$/, "");
+  const file = (skin.modelFile || "model.model3.json").replace(/^\/+/, "");
+  return `${base}/${file}`;
 }
 
 export const skinsApi = {

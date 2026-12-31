@@ -8,7 +8,7 @@ import {
   computeReactionLatency,
   computeStaleDataImpactCount,
 } from "./lifeformMetrics";
-import { ProceduralLifeController } from "./vrm/proceduralLife";
+import { ProceduralLifeController } from "./proceduralLife";
 
 describe("lifeformMetrics (S0-1 客观指标计算)", () => {
   it("computes reaction latency stats accurately", () => {

@@ -10,10 +10,8 @@
   "packageManager": "pnpm@10.8.1",
   "scripts": {
     "prepare": "husky",
-    "postinstall": "node scripts/download-vrm-assets.mjs",
     "dev": "pnpm --filter @mochi/desktop dev",
     "dev:web": "pnpm --filter @mochi/desktop dev:web",
-    "dev:dance": "node scripts/download-dance-assets.mjs && pnpm --filter @mochi/desktop dev:web --host 127.0.0.1 --port 1421 --open /?prototype=vrm-dance",
     "dev:server": "cd server && uv run uvicorn mochi_server.main:app --reload --port 8199",
     "test": "pnpm -r test && cd server && uv run pytest -q",
     "smoke:native": "node apps/desktop/scripts/native-smoke.mjs",
@@ -21,7 +19,6 @@
     "lint:py": "cd server && uv run ruff check",
     "format": "prettier --write . && cd server && uv run ruff format",
     "typecheck": "pnpm -r typecheck",
-    "assets:vrm": "node scripts/download-vrm-assets.mjs",
     "assets:live2d": "node scripts/setup-live2d-assets.mjs"
   },
   "pnpm": {

@@ -2,7 +2,7 @@
  * skinsClient 测试：请求构造（mock fetch，仓库惯例）。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { skinsApi } from "./skinsClient";
+import { resolveSkinModelUrl, skinsApi } from "./skinsClient";
 
 function mockFetch(body: unknown, status = 200) {
   const fn = vi.fn().mockResolvedValue({
@@ -59,5 +59,25 @@ describe("skinsApi", () => {
     const fetchMock = mockFetch(undefined, 204);
     await expect(skinsApi.deleteSkin("x")).resolves.toBeUndefined();
     expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:8199/skins/x");
+  });
+
+  it("resolveSkinModelUrl 正确拼接 Live2D 入口 URL", () => {
+    expect(
+      resolveSkinModelUrl({
+        resourceBaseUrl: "/live2d/Hiyori/",
+        modelFile: "Hiyori.model3.json",
+      }),
+    ).toBe("/live2d/Hiyori/Hiyori.model3.json");
+    expect(
+      resolveSkinModelUrl({
+        resourceBaseUrl: "http://127.0.0.1:8199/user-skins/my-l2d",
+        modelFile: "MyChar.model3.json",
+      }),
+    ).toBe("http://127.0.0.1:8199/user-skins/my-l2d/MyChar.model3.json");
+    expect(
+      resolveSkinModelUrl({
+        resourceBaseUrl: "/live2d/default",
+      }),
+    ).toBe("/live2d/default/model.model3.json");
   });
 });

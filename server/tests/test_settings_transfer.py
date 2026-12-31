@@ -22,7 +22,7 @@ def test_export_import_roundtrip_preserves_visible_settings(client):
     response = client.get("/config/export")
     assert response.status_code == 200
     backup = response.json()
-    assert backup["character"]["activeSkin"] == "mochi-vrm"
+    assert backup["character"]["activeSkin"] == "mochi-live2d-hiyori"
     assert backup["general"]["naturalIdle"] is False
     client.put("/config/general", json={"naturalIdle": True})
     assert backup["voice"]["ttsEnabled"] is False

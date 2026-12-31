@@ -29,8 +29,8 @@ def _write_user_skin(skin_id: str) -> None:
     manifest = {
         "id": skin_id,
         "name": skin_id,
-        "resourceType": "vrm",
-        "modelFile": "model.vrm",
+        "resourceType": "live2d",
+        "modelFile": "model.model3.json",
     }
     (skin_dir / "skin.json").write_text(json.dumps(manifest), encoding="utf-8")
 
@@ -38,9 +38,9 @@ def _write_user_skin(skin_id: str) -> None:
 def test_get_character_default(client):
     resp = client.get("/config/character")
     assert resp.status_code == 200
-    assert resp.json() == {"activeSkin": "mochi-vrm"}
-    skin = next(s for s in client.get("/skins").json() if s["id"] == "mochi-vrm")
-    assert skin["resourceType"] == "vrm"
+    assert resp.json() == {"activeSkin": "mochi-live2d-hiyori"}
+    skin = next(s for s in client.get("/skins").json() if s["id"] == "mochi-live2d-hiyori")
+    assert skin["resourceType"] == "live2d"
     assert skin["source"] == "builtin"
 
 
@@ -76,4 +76,4 @@ def test_put_character_empty_clears(client):
 def test_put_character_empty_body_noop(client):
     resp = client.put("/config/character", json={})
     assert resp.status_code == 200
-    assert resp.json() == {"activeSkin": "mochi-vrm"}
+    assert resp.json() == {"activeSkin": "mochi-live2d-hiyori"}

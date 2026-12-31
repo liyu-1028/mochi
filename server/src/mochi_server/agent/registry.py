@@ -150,7 +150,7 @@ class AgentFactory:
             return None
         skin = self._skin_registry.get(self._config.character.active_skin)
         if skin is None:
-            skin = self._skin_registry.get("mochi-vrm")
+            skin = self._skin_registry.get("mochi-live2d-hiyori")
         if skin is None:
             return None
         entries = self._motion_library.list_all(skin.id) if self._motion_library is not None else []

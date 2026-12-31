@@ -12,7 +12,7 @@ import {
   EMOTION_PROTOTYPES,
   PROTOTYPE_LIBRARY,
   type EmotionPrototype,
-} from "../character/vrm/expressionPrototypes";
+} from "../character/expressionPrototypes";
 import {
   baselinePadFromParams,
   slidersToBaseParams,

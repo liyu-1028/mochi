@@ -12,14 +12,7 @@ import "./styles.css";
 import "./styles/settings.css";
 
 /** 面板窗口视图白名单（与 panelWindow.PanelId 一致）。 */
-const PANEL_IDS: readonly string[] = [
-  "settings",
-  "history",
-  "memory",
-  "skins",
-  "motions",
-  "onboarding",
-];
+const PANEL_IDS: readonly string[] = ["settings", "history", "memory", "skins", "onboarding"];
 
 /**
  * 入口分流：面板独立窗口以 index.html?panel=xxx 打开，渲染 PanelShell；
@@ -33,25 +26,11 @@ function resolvePanelId(): PanelId | null {
 }
 
 const panelId = resolvePanelId();
-const isDancePrototype =
-  import.meta.env.DEV &&
-  new URLSearchParams(window.location.search).get("prototype") === "vrm-dance";
-const DancePrototype = import.meta.env.DEV
-  ? React.lazy(() => import("./components/prototypes/DancePrototype"))
-  : null;
 
 function mountApp() {
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      {isDancePrototype && DancePrototype ? (
-        <React.Suspense fallback={<p>正在准备舞蹈舞台…</p>}>
-          <DancePrototype />
-        </React.Suspense>
-      ) : panelId ? (
-        <PanelShell initialPanel={panelId} />
-      ) : (
-        <App />
-      )}
+      {panelId ? <PanelShell initialPanel={panelId} /> : <App />}
     </React.StrictMode>,
   );
 

@@ -20,22 +20,34 @@ logger = logging.getLogger(__name__)
 # 历史兼容说明：配置里可能残留 active_skin="default"（旧内置静态皮肤占位）；
 # 静态类型已下线，该值解析不到任何皮肤（get 返回 None → 前端走未设置路径）。
 
-# 内置 VRM 角色（ADR-0011 D6 修订）：模型经 scripts/download-vrm-assets.mjs
-# 按固定来源下载至前端资产链 assets/skins/<id>/（gitignore，不入库），
-# 前端以相对 base URL ``/skins/<id>`` 取资源（vite dev 中间件 / 打包拷贝）。
-# 许可登记：LICENSE-ASSETS.md §1。
+# 默认内置角色（纯 Live2D 2.5D 路线）
+DEFAULT_BUILTIN_SKIN_ID = "mochi-live2d-hiyori"
+
 BUILTIN_SKINS: list[SkinManifest] = [
     SkinManifest(
-        id="mochi-vrm",
-        name="Mochi",
+        id="mochi-live2d-hiyori",
+        name="Mochi · Hiyori",
         version="1.0.0",
-        resourceType="vrm",
-        license="VRM Public License 1.0 (see model metadata)",
-        modelFile="model.vrm",
-        credits={"model": "pixiv Inc. (VRM1_Constraint_Twist_Sample)"},
+        resourceType="live2d",
+        license="Live2D Free Material License Agreement",
+        modelFile="Hiyori.model3.json",
+        credits={"model": "Live2D Inc. (Hiyori Sample Model)"},
+    ),
+    SkinManifest(
+        id="mochi-live2d-mao",
+        name="Mochi · Mao",
+        version="1.0.0",
+        resourceType="live2d",
+        license="Live2D Free Material License Agreement",
+        modelFile="Mao.model3.json",
+        credits={"model": "Live2D Inc. (Mao Sample Model)"},
     ),
 ]
 _BUILTIN_BY_ID = {m.id: m for m in BUILTIN_SKINS}
+_BUILTIN_BASE_URLS: dict[str, str] = {
+    "mochi-live2d-hiyori": "/live2d/Hiyori",
+    "mochi-live2d-mao": "/live2d/Mao",
+}
 
 
 class SkinRegistry:
@@ -61,7 +73,11 @@ class SkinRegistry:
     def list_all(self) -> list[SkinSummary]:
         self.reload()  # 读时扫描：手动放置/外部变更即时可见，目录量小成本可忽略
         builtin = [
-            manifest_to_summary(m, source="builtin", base_url=f"/skins/{m.id}")
+            manifest_to_summary(
+                m,
+                source="builtin",
+                base_url=_BUILTIN_BASE_URLS.get(m.id, f"/skins/{m.id}"),
+            )
             for m in BUILTIN_SKINS
         ]
         users = [
@@ -119,7 +135,7 @@ class SkinRegistry:
                 raw = json.loads(manifest_path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict) and raw.get("resourceType", raw.get("resource_type")) in (
                     "static",
-                    "live2d",
+                    "vrm",
                 ):
                     continue
                 manifest = SkinManifest.model_validate(raw)

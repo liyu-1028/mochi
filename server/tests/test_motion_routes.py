@@ -114,7 +114,9 @@ def test_vrm_capabilities_follow_imports_and_deletes(client: TestClient) -> None
     from mochi_server.skin_manifest import SkinManifest
 
     registry = client.app.state.registry
-    skin = SkinManifest(id="test-vrm", name="Mochi", resourceType="vrm", modelFile="model.vrm")
+    skin = SkinManifest(
+        id="test-l2d", name="Mochi", resourceType="live2d", modelFile="model.model3.json"
+    )
     registry._skin_registry.get = lambda _: skin
     assert registry._performance_skin().actions == []
     empty_prompt = cue_prompt_section(registry._performance_skin())

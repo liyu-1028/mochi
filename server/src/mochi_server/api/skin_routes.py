@@ -11,14 +11,13 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from ..config import AppConfig
 from ..paths import get_skins_dir
-from ..skin.importer import ZIP_MAGIC, import_vrm_skin, import_zip_skin
+from ..skin.importer import ZIP_MAGIC, import_zip_skin
 from ..skin.registry import SkinRegistry
 from ..skin_manifest import manifest_to_summary
 from .config_routes import _apply, _config_path, _registry
@@ -49,20 +48,16 @@ async def import_skin(
     file: UploadFile,
     skin_id: str | None = Form(default=None),
 ) -> dict:
-    """导入 .vrm 角色或 zip 皮肤包；角色文件中自动读取作者和名称。"""
+    """导入 Live2D 模型压缩包（.zip，支持含 skin.json 或原生 .model3.json）。"""
     skin_registry = _skin_registry(request)
     content = await file.read()
 
-    if Path(file.filename or "").suffix.lower() == ".vrm":
-        manifest = import_vrm_skin(
-            content, file.filename or "character.vrm", skin_id, skin_registry
-        )
-    elif content[:4] == ZIP_MAGIC:
-        manifest = import_zip_skin(content, skin_id, skin_registry)
+    if content[:4] == ZIP_MAGIC:
+        manifest = import_zip_skin(content, skin_id, skin_registry, filename=file.filename)
     else:
         raise HTTPException(
             status_code=422,
-            detail="不支持的文件格式（请选择 .vrm 角色文件或 VRM 皮肤包）",
+            detail="不支持的文件格式（请导入包含 .model3.json 的 Live2D .zip 压缩包）",
         )
     logger.info("导入皮肤：%s（%s）", manifest.id, manifest.resource_type)
     return manifest_to_summary(

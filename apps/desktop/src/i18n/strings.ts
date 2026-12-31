@@ -266,23 +266,24 @@ const zhCN: StringTable = {
   "agent.maxReplyCharsHint": "超限的回复会被截断并以「…」结尾，50–4000；下一回合生效。",
   "agent.maxReplyCharsInvalid": "请输入 50–4000 之间的整数",
 
-  // 衣橱（M1-S1：换肤/导入/删除）
+  // 衣橱（Live2D 换肤/导入/删除）
   "skins.title": "装扮管理",
-  "skins.intro": "Mochi 是默认角色，你也可以导入自己喜欢的 VRM 角色。",
+  "skins.intro": "Mochi 采用 Live2D 2.5D 全身角色，可直接拖入或导入任意 Cubism 3/4/5 模型压缩包。",
   "skins.builtin": "内置角色",
   "skins.user": "用户",
   "skins.activate": "穿上",
   "skins.switching": "换装中…",
-  "skins.import": "＋ 导入角色",
-  "skins.importFile": "角色文件",
-  "skins.importHint": "支持 .vrm 文件和 ZIP 皮肤包，导入后自动切换为新角色。",
-  "skins.getCharacters": "获取更多角色",
+  "skins.import": "＋ 导入 Live2D 角色",
+  "skins.importFile": "Live2D 压缩包",
+  "skins.importHint":
+    "支持直接拖入或选择包含 .model3.json 的 Live2D .zip 压缩包（无需手写 skin.json），导入后自动穿上。",
+  "skins.getCharacters": "获取更多 Live2D 角色",
   "skins.downloadTitle": "下载喜欢的角色",
   "skins.downloadHint":
-    "到 VRoid Hub 或 BOOTH 寻找允许下载的 VRM 角色。下载后解压，在这里选择 .vrm 文件导入，并遵循作者的使用说明。",
-  "skins.createTitle": "制作自己的角色",
+    "可到 nizima、BOOTH 或 Live2D 官网获取 Cubism 3/4/5 模型压缩包，直接导入 .zip 并遵循作者授权说明。",
+  "skins.createTitle": "制作自己的 Live2D 角色",
   "skins.createHint":
-    "使用 VRoid Studio 设计外貌与服装，完成后选择「导出为 VRM」，再回到这里导入 .vrm 文件。.vroid 工程文件需要先导出。",
+    "使用 Live2D Cubism Editor 绑定立绘并导出包含 .model3.json 与 .moc3 的运行时文件，打包为 .zip 导入即可。",
   "skins.importing": "导入中…",
   "skins.errorLoad": "皮肤列表加载失败",
   "skins.errorSave": "皮肤操作失败",
@@ -603,25 +604,25 @@ const en: StringTable = {
     "Longer replies get truncated with an ellipsis, 50–4000; applies from the next turn.",
   "agent.maxReplyCharsInvalid": "Enter an integer between 50 and 4000",
 
-  // Wardrobe (M1-S1: switch/import/delete)
+  // Wardrobe (Live2D switch/import/delete)
   "skins.title": "Wardrobe",
   "skins.intro":
-    "Mochi is the default character. Import a VRM character you love to make it your own.",
+    "Mochi uses Live2D 2.5D full-body characters. Drop or import any Cubism 3/4/5 .zip package.",
   "skins.builtin": "Built-in character",
   "skins.user": "User",
   "skins.activate": "Wear",
   "skins.switching": "Switching…",
-  "skins.import": "+ Import character",
-  "skins.importFile": "Character file",
+  "skins.import": "+ Import Live2D character",
+  "skins.importFile": "Live2D ZIP archive",
   "skins.importHint":
-    "Supports .vrm files and ZIP skin packages. Your character is activated after import.",
-  "skins.getCharacters": "Find more characters",
+    "Drag & drop or pick a Live2D .zip package containing .model3.json (zero config). Activated automatically.",
+  "skins.getCharacters": "Find more Live2D characters",
   "skins.downloadTitle": "Download a character",
   "skins.downloadHint":
-    "Find downloadable VRM characters on VRoid Hub or BOOTH. Unzip the download, import the .vrm file here, and follow the creator's terms of use.",
-  "skins.createTitle": "Create your own character",
+    "Find Cubism 3/4/5 Live2D model archives on nizima, BOOTH, or the Live2D official site and follow the creator's license.",
+  "skins.createTitle": "Create your own Live2D character",
   "skins.createHint":
-    "Design a character in VRoid Studio, choose Export as VRM, then import the .vrm file here. Export .vroid project files to VRM first.",
+    "Rig your artwork in Live2D Cubism Editor, export runtime files (.model3.json + .moc3 + textures), zip the folder, and import it here.",
   "skins.importing": "Importing…",
   "skins.errorLoad": "Failed to load skins",
   "skins.errorSave": "Skin operation failed",

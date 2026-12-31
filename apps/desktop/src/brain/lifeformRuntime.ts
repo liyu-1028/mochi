@@ -16,8 +16,6 @@ import {
   type SelfStateClient,
   type SelfStateEvent,
 } from "../api/selfStateClient";
-import type { KeyPoseDef } from "../character/vrm/poses/types";
-import type { PropId } from "../character/vrm/propAnchor";
 import type { TouchZone } from "../character/reflexRules";
 import { microAudio, type MicroAudioPlayer, type MicroSoundKind } from "../character/microAudio";
 import { appraiseEvent } from "./appraisal";
@@ -33,8 +31,6 @@ import { SessionRecorder } from "./sessionRecorder";
 export interface LifeformFrameState {
   behavior: BehaviorId;
   activityWord: string;
-  pose: KeyPoseDef | null;
-  prop: PropId | null;
   propAnimPhase: number;
   emotion: EmotionSample;
   baselinePleasure: number;
@@ -438,8 +434,6 @@ export class LifeformRuntime {
     return {
       behavior: snap.behavior,
       activityWord: MVL_BEHAVIORS[snap.behavior].activityWord,
-      pose: snap.pose,
-      prop: snap.prop,
       propAnimPhase: snap.propAnimPhase,
       emotion: this.lastEmotion,
       baselinePleasure: eff.baselinePleasure,

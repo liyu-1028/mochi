@@ -14,7 +14,7 @@ import { LogicalSize } from "@tauri-apps/api/dpi";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** 面板窗口可承载的视图（与 CharacterMenu 菜单项一一对应 + 引导向导）。 */
-export type PanelId = "settings" | "history" | "memory" | "skins" | "motions" | "onboarding";
+export type PanelId = "settings" | "history" | "memory" | "skins" | "onboarding";
 
 export const PANEL_WINDOW_LABEL = "panel";
 export const EVENT_PANEL_NAVIGATE = "mochi:panel-navigate";
@@ -57,8 +57,8 @@ export function openPanelWindow(id: PanelId): Promise<void> {
 
 async function open(id: PanelId): Promise<void> {
   const existing = await WebviewWindow.getByLabel(PANEL_WINDOW_LABEL);
-  const width = id === "motions" ? 900 : PANEL_WIDTH;
-  const height = id === "motions" ? 700 : PANEL_HEIGHT;
+  const width = PANEL_WIDTH;
+  const height = PANEL_HEIGHT;
   if (existing) {
     await existing.setSize(new LogicalSize(width, height));
     await existing.center();

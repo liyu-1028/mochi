@@ -337,8 +337,8 @@ def _skin_with_actions(*action_ids: str, name: str = "测试角色") -> SkinMani
         {
             "id": "test-skin",
             "name": name,
-            "resourceType": "vrm",
-            "modelFile": "model.vrm",
+            "resourceType": "live2d",
+            "modelFile": "model.model3.json",
             "actions": [
                 {
                     "id": aid,
@@ -403,8 +403,8 @@ def test_cue_prompt_dynamic_excludes_unselectable() -> None:
         {
             "id": "test-skin",
             "name": "s",
-            "resourceType": "vrm",
-            "modelFile": "model.vrm",
+            "resourceType": "live2d",
+            "modelFile": "model.model3.json",
             "actions": [
                 {
                     "id": "wink",
