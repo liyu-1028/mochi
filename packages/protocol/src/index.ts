@@ -68,12 +68,33 @@ export interface PingData {
   token?: string;
 }
 
+/** 具身状态快照（L3 双脑合一）：随 chat.send 上报客户端此刻的身体、情绪与关系上下文。 */
+export interface BodyStateSnapshot {
+  /** 当前正在进行的活动短语（如 "在看书" / "在打盹"） */
+  activity: string;
+  /** 当前心情词（如 "平静" / "亲昵" / "有点烦"） */
+  mood: string;
+  /** 当前精力值 0–100 */
+  energy: number;
+  /** 拒绝边界态 */
+  refusing: "none" | "tired" | "annoyed";
+  /** 关系档位词（如 "熟络" / "亲近"） */
+  relationTier: string;
+  /** 当前长期项目进度简述（可选，如 "在读第 38/100 页"） */
+  projectSummary?: string;
+  /** 最近 1–2 条高显著互动短语（可选，如 "刚被轻抚了头顶"） */
+  recentEvents?: string[];
+  /** 离线重返后的简短经历摘要（可选） */
+  offlineSummary?: string;
+}
+
 /** 发起一次对话回合（run 由客户端生成 UUID，便于乐观 UI 与取消） */
 export interface ChatSendData {
   runId: string;
   sessionId: string;
   text: string;
   attachments?: Attachment[];
+  bodyState?: BodyStateSnapshot;
 }
 
 export interface Attachment {

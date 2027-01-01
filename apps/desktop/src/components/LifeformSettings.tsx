@@ -22,6 +22,14 @@ import { loadStagePrefs, saveStagePrefs, type StagePrefs } from "../character/st
 
 export const EVENT_LIFEFORM_PREFS_CHANGED = "mochi:lifeform-prefs-changed";
 
+export interface LifeformPrefsPatch {
+  permissions?: Partial<PerceptionPermissions>;
+  sliders?: Partial<PersonalitySliders>;
+  resetPersonality?: boolean;
+  microAudioEnabled?: boolean;
+  visualEmotesEnabled?: boolean;
+}
+
 interface PlatformPerceptionCaps {
   platform: string;
   windowCategory: boolean;
@@ -69,6 +77,7 @@ const SLIDER_ITEMS: ReadonlyArray<{ key: keyof PersonalitySliders; label: string
 
 export function LifeformSettings() {
   const [state, setState] = useState<SelfState>(() => createDefaultSelfState());
+  const [loaded, setLoaded] = useState(false);
   const [caps, setCaps] = useState<PlatformPerceptionCaps>(DEFAULT_CAPS);
   const [microAudioEnabled, setMicroAudioEnabled] = useState(true);
   const [visualEmotesEnabled, setVisualEmotesEnabled] = useState(true);
@@ -81,7 +90,10 @@ export function LifeformSettings() {
       .then((res) => {
         if (alive) setState(res.state);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setLoaded(true);
+      });
     if (isTauri()) {
       void invoke<PlatformPerceptionCaps>("perception_capabilities")
         .then((c) => {
@@ -94,39 +106,42 @@ export function LifeformSettings() {
     };
   }, []);
 
-  const broadcast = (payload: {
-    permissions?: PerceptionPermissions;
-    sliders?: PersonalitySliders;
-    microAudioEnabled?: boolean;
-    visualEmotesEnabled?: boolean;
-  }) => {
+  /** 单一写者模式：设置面板只发送字段补丁，由主窗口 LifeformRuntime 合并并统一落盘。 */
+  const broadcast = (payload: LifeformPrefsPatch) => {
     if (isTauri()) {
       void emit(EVENT_LIFEFORM_PREFS_CHANGED, payload).catch(() => undefined);
+    } else {
+      window.dispatchEvent(
+        new CustomEvent<LifeformPrefsPatch>(EVENT_LIFEFORM_PREFS_CHANGED, { detail: payload }),
+      );
     }
   };
 
   const togglePermission = (key: keyof PerceptionPermissions, checked: boolean) => {
-    const nextPermissions = { ...state.permissions, [key]: checked };
-    const next = { ...state, permissions: nextPermissions };
-    setState(next);
-    void selfStateApi.save(next).catch(() => undefined);
-    broadcast({ permissions: nextPermissions });
+    if (!loaded) return;
+    setState((prev) => ({
+      ...prev,
+      permissions: { ...prev.permissions, [key]: checked },
+    }));
+    broadcast({ permissions: { [key]: checked } });
   };
 
   const updateSlider = (key: keyof PersonalitySliders, value: number) => {
-    const nextPersonality = applySliderChange(state.personality, { [key]: value });
-    const next = { ...state, personality: nextPersonality };
-    setState(next);
-    void selfStateApi.save(next).catch(() => undefined);
-    broadcast({ sliders: nextPersonality.sliders });
+    if (!loaded) return;
+    setState((prev) => ({
+      ...prev,
+      personality: applySliderChange(prev.personality, { [key]: value }),
+    }));
+    broadcast({ sliders: { [key]: value } });
   };
 
   const handleResetPersonality = () => {
-    const nextPersonality = resetPersonalityState();
-    const next = { ...state, personality: nextPersonality };
-    setState(next);
-    void selfStateApi.save(next).catch(() => undefined);
-    broadcast({ sliders: nextPersonality.sliders });
+    if (!loaded) return;
+    setState((prev) => ({
+      ...prev,
+      personality: resetPersonalityState(),
+    }));
+    broadcast({ resetPersonality: true });
   };
 
   const syncBuiltinSkin = (next: StagePrefs) => {
@@ -168,6 +183,7 @@ export function LifeformSettings() {
             type="range"
             min={0}
             max={100}
+            disabled={!loaded}
             value={Math.round(state.personality.sliders[key])}
             onChange={(e) => updateSlider(key, Number(e.target.value))}
             aria-label={label}
@@ -175,7 +191,7 @@ export function LifeformSettings() {
         </label>
       ))}
       <div className="settings__field settings__field--actions">
-        <button type="button" onClick={handleResetPersonality}>
+        <button type="button" disabled={!loaded} onClick={handleResetPersonality}>
           恢复默认性格
         </button>
       </div>
@@ -219,7 +235,7 @@ export function LifeformSettings() {
             <input
               type="checkbox"
               checked={state.permissions[key]}
-              disabled={!supported}
+              disabled={!loaded || !supported}
               onChange={(e) => togglePermission(key, e.target.checked)}
               aria-label={label}
             />

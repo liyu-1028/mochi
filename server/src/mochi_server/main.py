@@ -40,7 +40,12 @@ from .api import (
     tts_router,
     update_router,
 )
-from .api.security import ALLOWED_CORS_ORIGINS, SensitiveDataFilter, localhost_only
+from .api.security import (
+    ALLOWED_CORS_ORIGINS,
+    SensitiveDataFilter,
+    localhost_only,
+    validate_websocket_request,
+)
 from .api.update_routes import ReleaseChecker
 from .attention.bridge import CompanionCoordinator, start_pump_loop
 from .attention.engine import AttentionEngine, SpeechBudget, settings_from_config
@@ -280,6 +285,15 @@ def create_app(
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
+        if not validate_websocket_request(ws):
+            logger.warning(
+                "拒绝非法 WebSocket 握手：client=%s host=%s origin=%s",
+                ws.client.host if ws.client else "-",
+                ws.headers.get("host", "-"),
+                ws.headers.get("origin", "-"),
+            )
+            await ws.close(code=1008)
+            return
         await ws.accept()
         logger.info("WS 客户端已连接")
         # 显式 agent 优先；否则按回合从 registry 解析（支持热切换）

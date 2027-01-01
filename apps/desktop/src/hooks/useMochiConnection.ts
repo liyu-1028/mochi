@@ -20,6 +20,7 @@ import {
 import { useCallback, useEffect, useRef } from "react";
 import { useAttentionSignals } from "./useAttentionSignals";
 import { focusGuard, useFocusGuard } from "../brain/focusGuard";
+import { getBodyStateSnapshot, notifyUserChat } from "../brain/lifeformBridge";
 import { sessionApi } from "../api/configClient";
 import { DEFAULT_SIDECAR_PORT, getRuntimePort } from "../api/sidecarRuntime";
 import { historyToMessages, useConversation } from "../store/conversation";
@@ -94,11 +95,14 @@ export function useMochiConnection(url: string) {
   const sendText = useCallback((text: string): void => {
     const trimmed = text.trim();
     if (!trimmed || useConversation.getState().status !== "connected") return;
+    const bodyState = getBodyStateSnapshot();
     const data: ChatSendData = {
       runId: crypto.randomUUID(),
       sessionId: useConversation.getState().activeSessionId,
       text: trimmed,
+      ...(bodyState ? { bodyState } : null),
     };
+    notifyUserChat(trimmed);
     useConversation.getState().addUserMessage(trimmed);
     clientRef.current?.send(createCommand(COMMAND_TYPES.ChatSend, data));
   }, []);

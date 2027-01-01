@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
-from ..events import CamelModel
+from ..events import BodyStateSnapshot, CamelModel
 
 # Agent yield 的中间事件：(事件类型, 负载模型)。
 # run.started / run.finished 由 RunManager 包裹，Agent 不负责。
@@ -30,6 +30,8 @@ class AgentContext:
     source: str = "user"
     #: proactive 时关联的意图 id（run.started.intentId）
     intent_id: str | None = None
+    #: 客户端实时具身状态快照（L3 双脑合一：当前活动、心情、精力、拒绝态与近期事件）
+    body_state: BodyStateSnapshot | None = None
 
 
 class AgentService(ABC):

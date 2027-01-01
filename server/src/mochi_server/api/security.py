@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, WebSocket
 
 # Host 头白名单：防 DNS 重绑定（浏览器跨源请求会携带真实主机名）。
 # testserver/testclient 为 Starlette TestClient 固定值，浏览器不可能发出，不影响真实守卫。
@@ -26,14 +26,45 @@ ALLOWED_CORS_ORIGINS = frozenset(
 )
 
 
+def _extract_host(raw_host: str) -> str:
+    """从 Host 头提取主机名（正确剥离端口与 IPv6 方括号，避免 `[::1]:8199` 被截空）。"""
+    host = raw_host.strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end != -1 else host
+    return host.split(":", 1)[0]
+
+
+def _is_local_client_and_host(client: object | None, raw_host: str) -> tuple[bool, str]:
+    client_host = getattr(client, "host", None)
+    if client_host not in _LOCAL_CLIENTS:
+        return False, "仅限本机访问"
+    host = _extract_host(raw_host)
+    if host and host not in _ALLOWED_HOSTS:
+        return False, "非法 Host 头"
+    return True, ""
+
+
 def localhost_only(request: Request) -> None:
     """FastAPI 依赖：仅放行本机来源（客户端地址 + Host 头双重校验）。"""
-    client = request.client
-    if client is None or client.host not in _LOCAL_CLIENTS:
-        raise HTTPException(status_code=403, detail="仅限本机访问")
-    host = request.headers.get("host", "").split(":")[0].strip("[]").lower()
-    if host and host not in _ALLOWED_HOSTS:
-        raise HTTPException(status_code=403, detail="非法 Host 头")
+    ok, reason = _is_local_client_and_host(request.client, request.headers.get("host", ""))
+    if not ok:
+        raise HTTPException(status_code=403, detail=reason)
+
+
+def validate_websocket_request(ws: WebSocket) -> bool:
+    """WebSocket 握手安全守卫：校验本机客户端、Host 与浏览器 Origin（防 CSWSH）。"""
+    ok, _ = _is_local_client_and_host(ws.client, ws.headers.get("host", ""))
+    if not ok:
+        return False
+    origin = ws.headers.get("origin")
+    if origin is not None:
+        normalized = origin.strip().rstrip("/").lower()
+        if normalized not in ALLOWED_CORS_ORIGINS:
+            return False
+    return True
 
 
 # 敏感键值对脱敏：匹配 key/secret/token 等键名后紧跟的值

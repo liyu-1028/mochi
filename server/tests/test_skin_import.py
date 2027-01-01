@@ -184,3 +184,94 @@ def test_import_non_zip_or_raw_vrm_rejected_friendly(client):
         resp = _post(client, content, filename=name)
         assert resp.status_code == 422
         assert "Live2D" in resp.json()["detail"]
+
+
+def test_import_zip_bomb_entry_limit_blocked_and_cleaned(client, monkeypatch):
+    from mochi_server.skin import importer
+
+    monkeypatch.setattr(importer, "MAX_ENTRY_UNCOMPRESSED_BYTES", 1024)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "MyChar/MyChar.model3.json",
+            json.dumps(
+                {
+                    "Version": 3,
+                    "FileReferences": {
+                        "Moc": "MyChar.moc3",
+                        "Textures": ["MyChar.2048/texture_00.png"],
+                    },
+                }
+            ),
+        )
+        zf.writestr("MyChar/MyChar.moc3", b"A" * 4096)
+        zf.writestr("MyChar/MyChar.2048/texture_00.png", b"\x89PNG\r\n\x1a\n")
+    resp = _post(client, buf.getvalue(), skin_id="bomb-entry")
+    assert resp.status_code == 422
+    assert "解压体积超限" in resp.json()["detail"]
+    assert not (get_skins_dir() / "bomb-entry").exists()
+
+
+def test_import_zip_symlink_entry_blocked(client):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "MyChar/MyChar.model3.json",
+            json.dumps(
+                {
+                    "Version": 3,
+                    "FileReferences": {
+                        "Moc": "MyChar.moc3",
+                        "Textures": ["MyChar.2048/texture_00.png"],
+                    },
+                }
+            ),
+        )
+        zf.writestr("MyChar/MyChar.moc3", b"MOC3")
+        zf.writestr("MyChar/MyChar.2048/texture_00.png", b"\x89PNG")
+        info = zipfile.ZipInfo("MyChar/link.txt")
+        info.external_attr = 0o120777 << 16
+        zf.writestr(info, "/etc/passwd")
+    resp = _post(client, buf.getvalue(), skin_id="sym-l2d")
+    assert resp.status_code == 422
+    assert "符号链接" in resp.json()["detail"]
+    assert not (get_skins_dir() / "sym-l2d").exists()
+
+
+def test_import_skin_streaming_upload_size_limit(client, monkeypatch):
+    from mochi_server.api import skin_routes
+
+    monkeypatch.setattr(skin_routes, "MAX_ZIP_SIZE", 512)
+    resp = _post(client, _live2d_zip(with_skin_json=True), filename="too-big.zip")
+    assert resp.status_code == 422
+    assert "文件过大" in resp.json()["detail"]
+
+
+def test_import_zip_with_windows_backslash_entries_succeeds(client):
+    buf = io.BytesIO()
+    model3 = {
+        "Version": 3,
+        "FileReferences": {
+            "Moc": "WinChar.moc3",
+            "Textures": ["WinChar.2048\\texture_00.png"],
+        },
+    }
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "WinChar\\skin.json",
+            json.dumps(
+                {
+                    "id": "win-l2d",
+                    "name": "WinL2D",
+                    "resourceType": "live2d",
+                    "modelFile": "WinChar.model3.json",
+                }
+            ),
+        )
+        zf.writestr("WinChar\\WinChar.model3.json", json.dumps(model3))
+        zf.writestr("WinChar\\WinChar.moc3", b"MOC3win")
+        zf.writestr("WinChar\\WinChar.2048\\texture_00.png", b"\x89PNG\r\n\x1a\n")
+    resp = _post(client, buf.getvalue(), filename="win-l2d.zip")
+    assert resp.status_code == 201
+    assert resp.json()["id"] == "win-l2d"
+    assert (get_skins_dir() / "win-l2d" / "WinChar.2048" / "texture_00.png").is_file()

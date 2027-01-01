@@ -240,7 +240,12 @@ class RunManager:
                 intent_id=data.intent_id,
             )
         else:
-            ctx = AgentContext(run_id=data.run_id, session_id=data.session_id, text=data.text)
+            ctx = AgentContext(
+                run_id=data.run_id,
+                session_id=data.session_id,
+                text=data.text,
+                body_state=getattr(data, "body_state", None),
+            )
         await self._send(
             make_frame(
                 EVENT_TYPES["run.started"],

@@ -11,13 +11,14 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from ..config import AppConfig
 from ..paths import get_skins_dir
-from ..skin.importer import ZIP_MAGIC, import_zip_skin
+from ..skin.importer import MAX_ZIP_SIZE, ZIP_MAGIC, import_zip_skin
 from ..skin.registry import SkinRegistry
 from ..skin_manifest import manifest_to_summary
 from .config_routes import _apply, _config_path, _registry
@@ -50,15 +51,35 @@ async def import_skin(
 ) -> dict:
     """导入 Live2D 模型压缩包（.zip，支持含 skin.json 或原生 .model3.json）。"""
     skin_registry = _skin_registry(request)
-    content = await file.read()
+    # 分块流式落盘到带内存阈值的临时文件，边读边卡上限，避免大上传直接打爆进程内存
+    chunk_size = 64 * 1024
+    total_bytes = 0
+    magic = b""
+    try:
+        with tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024, mode="w+b") as spool:
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                if len(magic) < 4:
+                    magic += chunk[: 4 - len(magic)]
+                total_bytes += len(chunk)
+                if total_bytes > MAX_ZIP_SIZE:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"文件过大（zip 上限 {MAX_ZIP_SIZE // 1024 // 1024}MB）",
+                    )
+                spool.write(chunk)
 
-    if content[:4] == ZIP_MAGIC:
-        manifest = import_zip_skin(content, skin_id, skin_registry, filename=file.filename)
-    else:
-        raise HTTPException(
-            status_code=422,
-            detail="不支持的文件格式（请导入包含 .model3.json 的 Live2D .zip 压缩包）",
-        )
+            if magic != ZIP_MAGIC:
+                raise HTTPException(
+                    status_code=422,
+                    detail="不支持的文件格式（请导入包含 .model3.json 的 Live2D .zip 压缩包）",
+                )
+            spool.seek(0)
+            manifest = import_zip_skin(spool, skin_id, skin_registry, filename=file.filename)
+    finally:
+        await file.close()
     logger.info("导入皮肤：%s（%s）", manifest.id, manifest.resource_type)
     return manifest_to_summary(
         manifest, source="user", base_url=skin_registry.user_base_url(manifest.id)

@@ -157,7 +157,7 @@ export class Live2DDriver {
 
     if (this.model) {
       this.app.stage.removeChild(this.model as unknown as PIXI.DisplayObject);
-      this.model.destroy();
+      this.model.destroy({ texture: true, baseTexture: true });
       this.model = null;
       this.physicsRef = null;
       this.capabilities = null;
@@ -168,7 +168,7 @@ export class Live2DDriver {
       autoUpdate: false,
     });
     if (this.disposed) {
-      model.destroy();
+      model.destroy({ texture: true, baseTexture: true });
       throw new Error("Live2DDriver disposed during model load");
     }
 
@@ -292,7 +292,7 @@ export class Live2DDriver {
     if (this.disposed) return;
     this.disposed = true;
     if (this.model) {
-      this.model.destroy();
+      this.model.destroy({ texture: true, baseTexture: true });
       this.model = null;
     }
     this.physicsRef = null;

@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm dev:web",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "node ../../scripts/download-vrm-assets.mjs && bash ../../scripts/package-sidecar.sh && pnpm --filter @mochi/desktop exec tsc --noEmit && pnpm --filter @mochi/desktop exec vite build",
+    "beforeBuildCommand": "node ../../scripts/setup-live2d-assets.mjs && bash ../../scripts/package-sidecar.sh && pnpm --filter @mochi/desktop exec tsc --noEmit && pnpm --filter @mochi/desktop exec vite build",
     "frontendDist": "../dist"
   },
   "app": {

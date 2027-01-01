@@ -128,4 +128,25 @@ describe("S3 MVL embodied lifeform闭环与 7 天无头仿真", () => {
       expect(snap.behavior).toBeTruthy();
     }
   });
+
+  it("never overwrites persisted state.json before hydrate() finishes", async () => {
+    const clock = Date.UTC(2026, 11, 29, 16, 0, 0);
+    const store = createMemorySelfStateClient(() => clock);
+    // 先通过正常会话写入历史进度（sessionCount = 1，提高关系信任度）
+    const first = new LifeformRuntime({ store, now: () => clock, random: () => 0.4 });
+    await first.hydrate();
+    first.onTouch("Head", false, clock);
+    const savedTrust = first.currentState.relation.trust;
+    await first.shutdown();
+
+    // 模拟冷启动卸载竞态：新实例尚未 hydrate() 即触发互动并 shutdown()
+    const unhydrated = new LifeformRuntime({ store, now: () => clock + 5000, random: () => 0.4 });
+    unhydrated.onTouch("Face", false, clock + 5000);
+    await unhydrated.shutdown();
+
+    // 磁盘持久化状态必须完整保留，不得被默认空状态覆盖
+    const after = await store.load();
+    expect(after.state.sessionCount).toBe(1);
+    expect(after.state.relation.trust).toBeCloseTo(savedTrust, 6);
+  });
 });

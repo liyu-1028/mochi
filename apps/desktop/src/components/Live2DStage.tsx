@@ -22,6 +22,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { focusGuard } from "../brain/focusGuard";
+import { publishBodyStateSnapshot, subscribeUserChat } from "../brain/lifeformBridge";
 import { LifeformRuntime } from "../brain/lifeformRuntime";
 import { BlinkController } from "../character/blink";
 import { HierarchicalGazeController, normalizeGaze, type StageRect } from "../character/gaze";
@@ -30,6 +31,11 @@ import {
   type AmbientAtmosphere,
 } from "../character/live2d/ambientLighting";
 import { Live2DDriver } from "../character/live2d/live2dDriver";
+import {
+  applyCueOverlayToParams,
+  Live2DCuePlayer,
+  MOTION_GROUP_CUES,
+} from "../character/live2d/live2dCueOverlay";
 import {
   computeLive2DParamTargets,
   Live2DParamSmoother,
@@ -43,7 +49,7 @@ import { useConversation } from "../store/conversation";
 import { useTTSState } from "../hooks/useTTS";
 import { useSettings } from "../store/settings";
 import { CharacterBadge } from "./CharacterBadge";
-import { EVENT_LIFEFORM_PREFS_CHANGED } from "./LifeformSettings";
+import { EVENT_LIFEFORM_PREFS_CHANGED, type LifeformPrefsPatch } from "./LifeformSettings";
 
 export interface Live2DStageProps {
   /** Live2D `.model3.json` 入口 URL（支持内置 `/live2d/...` 与用户导入 `/user-skins/...`） */
@@ -95,6 +101,7 @@ export function Live2DStage({
   });
 
   const state = useConversation((s) => s.characterState);
+  const conversationEmotion = useConversation((s) => s.emotion);
   const ttsPlaying = useTTSState((s) => s.playing);
   const lastTextDelta = useConversation((s) => s.lastTextDelta);
   const lastTextDeltaAt = useConversation((s) => s.lastTextDeltaAt);
@@ -105,6 +112,10 @@ export function Live2DStage({
   interactionOpenRef.current = interactionOpen;
   const effectiveStateRef = useRef(effectiveState);
   effectiveStateRef.current = effectiveState;
+  const modelUrlRef = useRef(modelUrl);
+  modelUrlRef.current = modelUrl;
+  const skinLabelRef = useRef(skinLabel);
+  skinLabelRef.current = skinLabel;
 
   // 关闭聊天后保留 2.2s 余韵再柔缓收拢，避免神态尚未落定就突然跳回常驻态
   const prevInteractionRef = useRef(interactionOpen);
@@ -201,6 +212,12 @@ export function Live2DStage({
     }
   }, [lastTextDeltaAt, lastTextDelta]);
 
+  // 3b. 服务端对话情绪同步至本地快慢情绪场（L3 双向统一）
+  useEffect(() => {
+    if (!ready || !conversationEmotion) return;
+    lifeformRef.current?.onConversationEmotion(conversationEmotion);
+  }, [ready, conversationEmotion]);
+
   // 4. 追踪窗口内光标
   useEffect(() => {
     if (!ready) return;
@@ -215,7 +232,17 @@ export function Live2DStage({
     const rt = new LifeformRuntime();
     lifeformRef.current = rt;
     let alive = true;
-    void rt.hydrate().catch(() => undefined);
+    void rt
+      .hydrate()
+      .then(() => {
+        if (alive) publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
+      })
+      .catch(() => undefined);
+    const unsubChat = subscribeUserChat(() => {
+      if (!alive) return;
+      rt.onUserMessage();
+      publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
+    });
 
     let lastCursor = getCursor();
     const timer = window.setInterval(async () => {
@@ -255,6 +282,7 @@ export function Live2DStage({
         externalAudioPlaying,
       });
       setStatusBadge({ activity: snap.activityWord, mood: snap.emotion.moodWord });
+      publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
       setAtmosphere(
         computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
       );
@@ -271,7 +299,7 @@ export function Live2DStage({
       if (import.meta.env.DEV) {
         (window as unknown as Record<string, unknown>).__mochiLifeform = {
           renderer: "live2d",
-          skin: skinLabel ?? modelUrl,
+          skin: skinLabelRef.current ?? modelUrlRef.current,
           capabilities: driverRef.current?.modelCapabilities ?? null,
           hybridMode: hybridModeRef.current,
           focusQuiet: focusedNow && !chatActive,
@@ -287,6 +315,20 @@ export function Live2DStage({
         };
       }
     }, 1000);
+
+    const applyPrefsPatch = (payload: LifeformPrefsPatch) => {
+      if (!alive) return;
+      if (payload.permissions) void rt.updatePermissions(payload.permissions);
+      if (payload.resetPersonality) {
+        void rt.resetPersonality();
+      } else if (payload.sliders) {
+        void rt.updatePersonalitySliders(payload.sliders);
+      }
+      rt.setPreferences({
+        microAudioEnabled: payload.microAudioEnabled,
+        visualEmotesEnabled: payload.visualEmotesEnabled,
+      });
+    };
 
     const unlisteners: Array<() => void> = [];
     if (isTauri()) {
@@ -305,32 +347,48 @@ export function Live2DStage({
           dragging: payload.dragging,
         };
         rt.onDragMotion(payload.dragging, payload.ended);
-      }).then((fn) => unlisteners.push(fn));
+      })
+        .then((fn) => {
+          if (!alive) {
+            fn();
+            return;
+          }
+          unlisteners.push(fn);
+        })
+        .catch(() => undefined);
 
-      void listen<{
-        permissions?: Partial<typeof rt.currentState.permissions>;
-        sliders?: Partial<typeof rt.currentState.personality.sliders>;
-        microAudioEnabled?: boolean;
-        visualEmotesEnabled?: boolean;
-      }>(EVENT_LIFEFORM_PREFS_CHANGED, ({ payload }) => {
-        if (!alive) return;
-        if (payload.permissions) void rt.updatePermissions(payload.permissions);
-        if (payload.sliders) void rt.updatePersonalitySliders(payload.sliders);
-        rt.setPreferences({
-          microAudioEnabled: payload.microAudioEnabled,
-          visualEmotesEnabled: payload.visualEmotesEnabled,
-        });
-      }).then((fn) => unlisteners.push(fn));
+      void listen<LifeformPrefsPatch>(EVENT_LIFEFORM_PREFS_CHANGED, ({ payload }) => {
+        applyPrefsPatch(payload);
+      })
+        .then((fn) => {
+          if (!alive) {
+            fn();
+            return;
+          }
+          unlisteners.push(fn);
+        })
+        .catch(() => undefined);
+    } else {
+      const onPrefsEvent = (evt: Event) => {
+        const detail = (evt as CustomEvent<LifeformPrefsPatch>).detail;
+        if (detail) applyPrefsPatch(detail);
+      };
+      window.addEventListener(EVENT_LIFEFORM_PREFS_CHANGED, onPrefsEvent);
+      unlisteners.push(() =>
+        window.removeEventListener(EVENT_LIFEFORM_PREFS_CHANGED, onPrefsEvent),
+      );
     }
 
     return () => {
       alive = false;
       window.clearInterval(timer);
+      unsubChat();
       for (const un of unlisteners) un();
+      publishBodyStateSnapshot(null);
       void rt.shutdown().catch(() => undefined);
       lifeformRef.current = null;
     };
-  }, [ready, modelUrl, skinLabel]);
+  }, [ready]);
 
   // 6. 60/30 FPS 实时渲染与生命参数驱动循环
   useEffect(() => {
@@ -339,6 +397,7 @@ export function Live2DStage({
     const blink = new BlinkController();
     const gaze = new HierarchicalGazeController();
     const smoother = new Live2DParamSmoother();
+    const cuePlayer = new Live2DCuePlayer();
 
     let raf = 0;
     let lastNow = performance.now();
@@ -412,8 +471,27 @@ export function Live2DStage({
         mouthOpen = mouthRef.current.open;
       }
 
+      // 排水服务端流式 [[cue:...]] 语义动作并驱动 Live2D 实时表情/动作包络
+      const conv = useConversation.getState();
+      if (conv.pendingCues.length > 0) {
+        const queued = conv.pendingCues;
+        conv.consumePendingCues(queued.length);
+        const latest = queued[queued.length - 1]?.cue;
+        const bodyActionId = latest?.channels.body?.actionId;
+        if (bodyActionId) {
+          cuePlayer.trigger(bodyActionId);
+          if (MOTION_GROUP_CUES.has(bodyActionId)) {
+            driver.playMotionGroup("TapBody");
+          }
+        }
+        if (latest?.channels.face?.emotion) {
+          rt.onConversationEmotion(latest.channels.face.emotion);
+        }
+      }
+      const cueDelta = cuePlayer.step(dtSec);
+
       driver.setHybridMode(mode);
-      const targets = computeLive2DParamTargets({
+      const baseTargets = computeLive2DParamTargets({
         dtSec,
         timeSec: elapsedSec,
         behavior: snap.behavior,
@@ -431,6 +509,7 @@ export function Live2DStage({
         visualEmotesEnabled: snap.visualEmotesEnabled,
         hybridMode: mode,
       });
+      const targets = applyCueOverlayToParams(baseTargets, cueDelta);
       const smoothed = smoother.step(targets, dtSec);
       driver.renderFrame(dtMs, smoothed);
     };
@@ -476,6 +555,7 @@ export function Live2DStage({
     if (zone === "Head") {
       // 轻抚头顶：立即进入享受蹭动/脸红（或安抚赌气）
       rt?.onTouch("Head", false, now);
+      if (rt) publishBodyStateSnapshot(rt.buildBodyStateSnapshot(now));
       return;
     }
     if (zone === "Face") {
@@ -483,11 +563,13 @@ export function Live2DStage({
       pokeTimesRef.current = [...pokeTimesRef.current.filter((t) => now - t < 10_000), now];
       const repeated = pokeTimesRef.current.length >= 3;
       rt?.onTouch("Face", repeated, now);
+      if (rt) publishBodyStateSnapshot(rt.buildBodyStateSnapshot(now));
       driverRef.current?.playMotionGroup("TapBody");
       return;
     }
     // 点击身体：打开聊天并自然进入互动陪伴展开态
     rt?.onTouch("Body", false, now);
+    if (rt) publishBodyStateSnapshot(rt.buildBodyStateSnapshot(now));
     onActivate();
   };
 

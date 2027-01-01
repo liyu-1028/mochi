@@ -7,6 +7,7 @@
  * - 五阶段交互反应链（察觉 ≤100ms → 反射姿态/微声 → 评价/关系更新 → 恢复 → 回归）；
  * - 节流持久化（每 8s 批量保存主体，离散高显著事件即时追加 JSONL）+ 会话自动记录。
  */
+import type { BodyStateSnapshot, Emotion } from "@mochi/protocol";
 import {
   createDefaultSelfState,
   selfStateApi,
@@ -68,6 +69,7 @@ export class LifeformRuntime {
   private recorder: SessionRecorder;
 
   private hydrated = false;
+  private hydratePromise: Promise<OfflineSimulationResult> | null = null;
   private dirty = false;
   private lastSavedAt = 0;
   private eventSeq = 0;
@@ -81,6 +83,9 @@ export class LifeformRuntime {
   private draggingActive = false;
   private prevBehaviorForSound: BehaviorId = "stand_idle";
   private lastPageSoundAt = 0;
+  /** 最近高显著互动短语（5 分钟内随 chat.send 上报给 LLM，消灭双脑失忆） */
+  private recentHighlights: Array<{ tsMs: number; text: string }> = [];
+  private offlineSummaryDelivered = false;
 
   // 本地 UI 偏好（微声默认开启、视觉微符号默认开启）
   private microAudioEnabled = true;
@@ -115,31 +120,50 @@ export class LifeformRuntime {
 
   /** 启动时从 Rust selfstate 加载并运行离线有界模拟。 */
   async hydrate(): Promise<OfflineSimulationResult> {
-    const nowMs = this.nowFn();
-    const loaded = await this.store.load();
-    const sim = simulateOfflinePeriod(loaded.state, nowMs, loaded.state.sessionCount + 1);
-    sim.state.sessionCount += 1;
-    this.state = sim.state;
-    this.offlineSummary = sim.summary;
+    if (this.hydratePromise) return this.hydratePromise;
+    const run = (async () => {
+      const nowMs = this.nowFn();
+      const loaded = await this.store.load();
+      const sim = simulateOfflinePeriod(loaded.state, nowMs, loaded.state.sessionCount + 1);
+      sim.state.sessionCount += 1;
+      this.state = sim.state;
+      this.offlineSummary = sim.summary;
 
-    const eff = resolveEffectiveParams(this.state.personality);
-    this.emotionField = new EmotionField(eff, this.state.mood.slow);
-    this.decider = new LifeformUtilityDecider(nowMs, this.random);
-    this.recorder = new SessionRecorder(nowMs, sim.offlineMs);
-    this.lastEmotion = this.emotionField.sample();
-    this.hydrated = true;
-    this.dirty = true;
-    await this.flushSave(nowMs, true);
-    return sim;
+      const eff = resolveEffectiveParams(this.state.personality);
+      this.emotionField = new EmotionField(eff, this.state.mood.slow);
+      this.decider = new LifeformUtilityDecider(nowMs, this.random);
+      this.recorder = new SessionRecorder(nowMs, sim.offlineMs);
+      this.lastEmotion = this.emotionField.sample();
+      this.hydrated = true;
+      this.dirty = true;
+      await this.flushSave(nowMs, true);
+      return sim;
+    })();
+    this.hydratePromise = run;
+    try {
+      return await run;
+    } catch (err) {
+      this.hydratePromise = null;
+      throw err;
+    }
+  }
+
+  private async ensureHydratedIfStarted(): Promise<void> {
+    if (!this.hydrated && this.hydratePromise) {
+      await this.hydratePromise.catch(() => undefined);
+    }
   }
 
   setPreferences(prefs: { microAudioEnabled?: boolean; visualEmotesEnabled?: boolean }): void {
-    if (prefs.microAudioEnabled != null) this.microAudioEnabled = prefs.microAudioEnabled;
-    if (prefs.visualEmotesEnabled != null) this.visualEmotesEnabled = prefs.visualEmotesEnabled;
+    if (typeof prefs.microAudioEnabled === "boolean")
+      this.microAudioEnabled = prefs.microAudioEnabled;
+    if (typeof prefs.visualEmotesEnabled === "boolean")
+      this.visualEmotesEnabled = prefs.visualEmotesEnabled;
   }
 
   /** 运行时更新并持久化感知授权开关，写入溯源事件。 */
   async updatePermissions(patch: Partial<PerceptionPermissions>): Promise<SelfState> {
+    await this.ensureHydratedIfStarted();
     const nowMs = this.nowFn();
     this.state = {
       ...this.state,
@@ -161,6 +185,7 @@ export class LifeformRuntime {
 
   /** 运行时更新人格滑块（重置对应漂移）并立即刷新情绪场参数。 */
   async updatePersonalitySliders(patch: Partial<PersonalitySliders>): Promise<SelfState> {
+    await this.ensureHydratedIfStarted();
     const nowMs = this.nowFn();
     this.state = {
       ...this.state,
@@ -174,6 +199,7 @@ export class LifeformRuntime {
   }
 
   async resetPersonality(): Promise<SelfState> {
+    await this.ensureHydratedIfStarted();
     const nowMs = this.nowFn();
     this.state = {
       ...this.state,
@@ -223,6 +249,7 @@ export class LifeformRuntime {
         this.pokeTimestamps = [];
       }
       this.state.needs.social = Math.max(0, this.state.needs.social - 14);
+      this.pushHighlight(wasAnnoyed ? "刚被轻抚安抚后心情和好了" : "刚被温柔轻抚了头顶", nowMs);
       this.dirty = true;
       void this.appendTrace({
         tsMs: nowMs,
@@ -263,6 +290,9 @@ export class LifeformRuntime {
     if (pokeCount >= 3 || (busyWithProject && pokeCount >= 2)) {
       this.annoyedRefusalUntilMs = nowMs + ANNOYED_REFUSAL_MS;
       this.playSound("sigh", nowMs);
+      this.pushHighlight("刚被连续戳了好几下有点烦", nowMs);
+    } else {
+      this.pushHighlight("刚被戳了一下脸颊", nowMs);
     }
     this.dirty = true;
     void this.appendTrace({
@@ -296,7 +326,85 @@ export class LifeformRuntime {
         energy: this.state.needs.energy,
       });
       this.emotionField.applyPerturbation({ ...outcome, source: "drag", tsMs: nowMs });
+      this.pushHighlight("刚被拎起来换了个位置放下", nowMs);
     }
+  }
+
+  /** 用户发来文字/语音对话（L3 双脑合一）：更新社交需求、温和关系计分并落盘。 */
+  onUserMessage(nowMs = this.nowFn()): void {
+    const rolled = this.recorder.recordInteraction(nowMs);
+    if (rolled) void this.store.appendEvent(this.recorder.toSelfStateEvent(rolled));
+    this.state.needs.social = Math.max(0, this.state.needs.social - 16);
+    const rel = updateRelation(this.state.relation, "user_replied", nowMs);
+    this.state.relation = rel.relation;
+    // 主动搭话也会小幅缓和赌气剩余时长，让对话可以自然哄好她
+    if (this.annoyedRefusalUntilMs > nowMs) {
+      this.annoyedRefusalUntilMs = Math.max(nowMs, this.annoyedRefusalUntilMs - 15_000);
+    }
+    this.offlineSummaryDelivered = true;
+    this.dirty = true;
+  }
+
+  /** 吸收服务端对话情绪事件，使回复情绪在慢/快 PAD 情绪场留有自然余韵。 */
+  onConversationEmotion(emotion: Emotion, nowMs = this.nowFn()): void {
+    const map: Record<
+      Emotion,
+      {
+        dp: number;
+        da: number;
+        dd: number;
+        proto?: "joy" | "sad" | "surprised" | "shy" | "annoyed";
+      }
+    > = {
+      neutral: { dp: 0, da: 0, dd: 0 },
+      happy: { dp: 0.28, da: 0.16, dd: 0.05, proto: "joy" },
+      sad: { dp: -0.26, da: -0.14, dd: -0.12, proto: "sad" },
+      confused: { dp: -0.05, da: 0.12, dd: -0.05 },
+      surprised: { dp: 0.06, da: 0.34, dd: -0.04, proto: "surprised" },
+      embarrassed: { dp: 0.12, da: 0.24, dd: -0.14, proto: "shy" },
+      angry: { dp: -0.32, da: 0.28, dd: 0.18, proto: "annoyed" },
+    };
+    const delta = map[emotion];
+    if (!delta || (delta.dp === 0 && delta.da === 0 && delta.dd === 0)) return;
+    this.emotionField.applyPerturbation({
+      delta: { p: delta.dp, a: delta.da, d: delta.dd },
+      salience: 0.65,
+      pulse: delta.proto ? { prototype: delta.proto, intensity: 0.45 } : undefined,
+      source: "conversation",
+      rule: `llm_emotion:${emotion}`,
+      summary: `对话情绪同步（${emotion}）`,
+      tsMs: nowMs,
+    });
+    this.lastEmotion = this.emotionField.sample();
+  }
+
+  /** 构建随 `chat.send` 发送给服务端的实时具身状态快照。 */
+  buildBodyStateSnapshot(nowMs = this.nowFn()): BodyStateSnapshot {
+    const snap = this.snapshot();
+    const freshHighlights = this.recentHighlights
+      .filter((item) => nowMs - item.tsMs <= 5 * 60_000)
+      .slice(-2)
+      .map((item) => item.text);
+    const out: BodyStateSnapshot = {
+      activity: snap.activityWord,
+      mood: snap.emotion.moodWord,
+      energy: Math.round(this.state.needs.energy),
+      refusing: snap.refusing,
+      relationTier: snap.relationTier,
+      projectSummary: snap.projectSummary,
+    };
+    if (freshHighlights.length > 0) out.recentEvents = freshHighlights;
+    if (snap.offlineSummary && !this.offlineSummaryDelivered) {
+      out.offlineSummary = snap.offlineSummary;
+    }
+    return out;
+  }
+
+  private pushHighlight(text: string, nowMs: number): void {
+    this.recentHighlights = [
+      ...this.recentHighlights.filter((i) => nowMs - i.tsMs <= 5 * 60_000).slice(-3),
+      { tsMs: nowMs, text },
+    ];
   }
 
   /** 1 Hz 自主决策与状态积分步进（纯本地，不依赖服务端）。 */
@@ -414,8 +522,9 @@ export class LifeformRuntime {
     return this.buildFrameState(this.machine.step(0));
   }
 
-  /** 退出应用前强制刷盘主体状态与当前会话摘要。 */
+  /** 退出应用前强制刷盘主体状态与当前会话摘要（未水合完成前严禁覆盖磁盘）。 */
   async shutdown(): Promise<void> {
+    if (!this.hydrated) return;
     const nowMs = this.nowFn();
     const summary = this.recorder.flush(nowMs);
     await this.store.appendEvent(this.recorder.toSelfStateEvent(summary)).catch(() => undefined);
@@ -472,7 +581,7 @@ export class LifeformRuntime {
   }
 
   private async flushSave(nowMs: number, force: boolean): Promise<void> {
-    if (!this.dirty) return;
+    if (!this.hydrated || !this.dirty) return;
     if (!force && nowMs - this.lastSavedAt < SAVE_THROTTLE_MS) return;
     this.dirty = false;
     this.lastSavedAt = nowMs;

@@ -12,11 +12,13 @@ snake_case 字段经 alias_generator 自动映射 camelCase（双向）。
 
 from __future__ import annotations
 
+import math
+import re
 from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 PROTOCOL_VERSION = "0.1"
@@ -220,11 +222,81 @@ class Attachment(CamelModel):
     name: str
 
 
+_BODY_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _clean_body_text(value: Any, max_len: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    collapsed = " ".join(_BODY_CTRL_RE.sub(" ", value).split())
+    return collapsed[:max_len]
+
+
+class BodyStateSnapshot(CamelModel):
+    """客户端具身生命体实时快照（L3 双脑合一，随 chat.send 可选上报）。
+
+    所有字符串字段均做控制字符清洗与长度收口，数值/枚举做容错钳位，
+    既防系统提示注入与上下文耗尽，也避免可选遥测抖动拖垮用户主对话。
+    """
+
+    activity: str = Field(default="", max_length=64)
+    mood: str = Field(default="", max_length=64)
+    energy: float = Field(default=50.0, ge=0.0, le=100.0)
+    refusing: Literal["none", "tired", "annoyed"] = "none"
+    relation_tier: str = Field(default="", max_length=64)
+    project_summary: str | None = Field(default=None, max_length=160)
+    recent_events: list[str] | None = Field(default=None, max_length=4)
+    offline_summary: str | None = Field(default=None, max_length=160)
+
+    @field_validator("activity", "mood", "relation_tier", mode="before")
+    @classmethod
+    def _sanitize_short_text(cls, value: Any) -> str:
+        return _clean_body_text(value, 64)
+
+    @field_validator("project_summary", "offline_summary", mode="before")
+    @classmethod
+    def _sanitize_optional_summary(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        cleaned = _clean_body_text(value, 160)
+        return cleaned or None
+
+    @field_validator("recent_events", mode="before")
+    @classmethod
+    def _sanitize_recent_events(cls, value: Any) -> list[str] | None:
+        if not isinstance(value, list):
+            return None
+        items: list[str] = []
+        for entry in value:
+            cleaned = _clean_body_text(entry, 80)
+            if cleaned:
+                items.append(cleaned)
+                if len(items) >= 4:
+                    break
+        return items or None
+
+    @field_validator("energy", mode="before")
+    @classmethod
+    def _clamp_energy(cls, value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return 50.0
+        val = float(value)
+        if not math.isfinite(val):
+            return 50.0
+        return min(100.0, max(0.0, val))
+
+    @field_validator("refusing", mode="before")
+    @classmethod
+    def _coerce_refusing(cls, value: Any) -> str:
+        return value if value in ("none", "tired", "annoyed") else "none"
+
+
 class ChatSendData(CamelModel):
     run_id: str
     session_id: str
     text: str
     attachments: list[Attachment] | None = None
+    body_state: BodyStateSnapshot | None = None
 
 
 class ChatCancelData(CamelModel):
