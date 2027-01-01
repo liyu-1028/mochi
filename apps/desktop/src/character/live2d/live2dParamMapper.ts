@@ -246,26 +246,29 @@ export function computeLive2DParamTargets(input: Live2DFrameInput): Live2DParamV
       break;
     }
     case "refuse_annoyed": {
-      // 赌气拒绝：偏头背视 + 皱眉 + 鼓嘴 + 轻微气鼓鼓泛红
-      angleX = -22 + swayX * 1.2;
-      angleY = -3;
-      angleZ = 6;
-      bodyX = -7;
-      eyeX = -0.82;
-      eyeY = -0.15;
-      eyeLOpen = Math.min(eyeLOpen, 0.82);
-      eyeROpen = Math.min(eyeROpen, 0.82);
+      // 赌气拒绝：果断偏头背视 + 气鼓鼓耸肩轻哼 + 深皱眉 + 鼓嘴 + 微微气红脸，一眼可读
+      const huff = Math.sin(t * 2.4);
+      angleX = -28 + swayX * 1.1;
+      angleY = -5 + huff * 1.6;
+      angleZ = 10 + huff * 1.4;
+      bodyX = -9;
+      bodyZ = -4.5;
+      shoulder = 0.45 + huff * 0.25;
+      eyeX = -0.95;
+      eyeY = -0.22;
+      eyeLOpen = Math.min(eyeLOpen, 0.68);
+      eyeROpen = Math.min(eyeROpen, 0.68);
       eyeLSmile = 0;
       eyeRSmile = 0;
-      browLY = -0.45;
-      browRY = -0.45;
-      browLAngle = -0.72;
-      browRAngle = -0.72;
-      browLForm = -0.65;
-      browRForm = -0.65;
-      mouthForm = -0.72;
-      mouthAngry = 0.9;
-      cheek = input.visualEmotesEnabled ? 0.38 : 0;
+      browLY = -0.68;
+      browRY = -0.68;
+      browLAngle = -0.95;
+      browRAngle = -0.95;
+      browLForm = -0.85;
+      browRForm = -0.85;
+      mouthForm = -0.92;
+      mouthAngry = 1.0;
+      cheek = input.visualEmotesEnabled ? 0.55 : 0;
       break;
     }
     case "drag_dangle": {

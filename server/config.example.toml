@@ -25,7 +25,7 @@ right = 100
 bottom = 100
 
 [character]
-active_skin = "mochi-vrm"    # 当前角色 id
+active_skin = "mochi-live2d-hiyori" # 当前角色 id（内置：mochi-live2d-hiyori / mochi-live2d-mao）
 
 [model]
 default_profile = "ollama-qwen"  # 必须是 [model.profiles.*] 中已定义的 id，或 trial

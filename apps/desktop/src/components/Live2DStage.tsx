@@ -566,24 +566,37 @@ export function Live2DStage({
 
     const now = Date.now();
     const rt = lifeformRef.current;
+    const syncInstantUi = () => {
+      if (!rt) return;
+      const snap = rt.snapshot();
+      setStatusBadge({ activity: snap.activityWord, mood: snap.emotion.moodWord });
+      setAtmosphere(
+        computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
+      );
+      publishBodyStateSnapshot(rt.buildBodyStateSnapshot(now));
+    };
+
     if (zone === "Head") {
       // 轻抚头顶：立即进入享受蹭动/脸红（或安抚赌气）
       rt?.onTouch("Head", false, now);
-      if (rt) publishBodyStateSnapshot(rt.buildBodyStateSnapshot(now));
+      pokeTimesRef.current = [];
+      syncInstantUi();
       return;
     }
     if (zone === "Face") {
-      // 戳脸：10 秒内连戳 ≥3 次触发赌气拒绝
+      // 戳脸：10 秒内连戳 ≥3 次立刻进入赌气拒绝态（赌气时不播开心 TapBody 动作以免覆盖神态）
       pokeTimesRef.current = [...pokeTimesRef.current.filter((t) => now - t < 10_000), now];
       const repeated = pokeTimesRef.current.length >= 3;
       rt?.onTouch("Face", repeated, now);
-      if (rt) publishBodyStateSnapshot(rt.buildBodyStateSnapshot(now));
-      driverRef.current?.playMotionGroup("TapBody");
+      syncInstantUi();
+      if (!repeated && rt?.snapshot().refusing !== "annoyed") {
+        driverRef.current?.playMotionGroup("TapBody");
+      }
       return;
     }
     // 点击身体：打开聊天并自然进入互动陪伴展开态
     rt?.onTouch("Body", false, now);
-    if (rt) publishBodyStateSnapshot(rt.buildBodyStateSnapshot(now));
+    syncInstantUi();
     onActivate();
   };
 

@@ -90,8 +90,9 @@ export function probeLive2DCapabilities(
 
 /**
  * 命中区归类：
- * 1. 若模型自带精细 HitArea（含 Head/Hair/Face/Cheek 名称），优先采信模型原生语义；
- * 2. 若仅声明泛化的 Body 或未声明 HitArea，则按可见轮廓纵向解剖比例切分头/脸/身。
+ * 1. 若模型自带精细 Face/Cheek/Mouth 或 Hair HitArea，优先采信模型原生语义；
+ * 2. 若仅声明涵盖整颗头部的泛化 Head（如 Mao 的 HitAreaHead），按头顶/脸颊分界切分 Head 与 Face；
+ * 3. 若仅声明泛化的 Body（如 Hiyori）或未声明 HitArea，则按可见轮廓纵向解剖比例切分头/脸/身。
  */
 export function classifyLive2DHitZone(
   hitAreas: readonly string[],
@@ -99,12 +100,18 @@ export function classifyLive2DHitZone(
   mode: HybridViewMode,
 ): TouchZone {
   const lower = hitAreas.map((h) => h.toLowerCase());
-  if (lower.some((h) => h.includes("head") || h.includes("hair"))) return "Head";
+  const headCutoff = mode === "companion" ? 0.2 : 0.12;
+  const faceCutoff = mode === "companion" ? 0.45 : 0.26;
+
   if (lower.some((h) => h.includes("face") || h.includes("cheek") || h.includes("mouth"))) {
     return "Face";
   }
-  const headCutoff = mode === "companion" ? 0.26 : 0.19;
-  const faceCutoff = mode === "companion" ? 0.48 : 0.33;
+  if (lower.some((h) => h.includes("hair")) && !lower.some((h) => h.includes("head"))) {
+    return "Head";
+  }
+  if (lower.some((h) => h.includes("head"))) {
+    return relY < headCutoff ? "Head" : "Face";
+  }
   if (relY < headCutoff) return "Head";
   if (relY < faceCutoff) return "Face";
   return "Body";

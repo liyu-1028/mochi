@@ -80,6 +80,9 @@ export class LifeformUtilityDecider {
   }
 
   forceBehavior(behavior: AutonomousBehaviorId, nowMs: number): void {
+    if (this.current !== behavior) {
+      this.departedAtMs.set(this.current, nowMs);
+    }
     this.current = behavior;
     this.sinceMs = nowMs;
   }

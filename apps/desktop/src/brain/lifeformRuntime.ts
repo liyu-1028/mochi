@@ -299,9 +299,8 @@ export class LifeformRuntime {
       nowMs,
     ];
     const pokeCount = Math.max(this.pokeTimestamps.length, repeated ? 3 : 1);
-
-    this.machine.hardInterrupt("poked");
-    this.reflexLockUntilMs = nowMs + 1100;
+    const triggersAnnoyed =
+      pokeCount >= 3 || (busyWithProject && pokeCount >= 2) || nowMs < this.annoyedRefusalUntilMs;
 
     const outcome = appraiseEvent("poke", {
       relation: this.state.relation,
@@ -310,6 +309,7 @@ export class LifeformRuntime {
       repeatCount: pokeCount,
     });
     this.emotionField.applyPerturbation({ ...outcome, source: "touch", tsMs: nowMs });
+    this.lastEmotion = this.emotionField.sample();
     const rel = updateRelation(
       this.state.relation,
       pokeCount >= 3 ? "poke_repeated" : "poke_single",
@@ -317,12 +317,17 @@ export class LifeformRuntime {
     );
     this.state.relation = rel.relation;
 
-    if (pokeCount >= 3 || (busyWithProject && pokeCount >= 2)) {
+    if (triggersAnnoyed) {
       this.annoyedRefusalUntilMs = nowMs + ANNOYED_REFUSAL_MS;
-      // 触发赌气拒绝时直接播放 sigh，避免同毫秒先播 poke 导致 sigh 被 280ms 节流吞掉
+      // 达到赌气阈值立刻切入 refuse_annoyed 并同步决策器，不等 1Hz tick 且连戳不会卡死在 poked
+      this.machine.hardInterrupt("refuse_annoyed");
+      this.decider.forceBehavior("refuse_annoyed", nowMs);
+      this.reflexLockUntilMs = nowMs + 400;
       this.playSound("sigh", nowMs);
       this.pushHighlight("刚被连续戳了好几下有点烦", nowMs);
     } else {
+      this.machine.hardInterrupt("poked");
+      this.reflexLockUntilMs = nowMs + 900;
       this.playSound("poke", nowMs);
       this.pushHighlight("刚被戳了一下脸颊", nowMs);
     }

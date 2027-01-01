@@ -130,7 +130,8 @@ AI 可选用途清单根据已配置的动作资源、语义白名单与“允�
 ## 🚀 快速开始
 
 ```bash
-pnpm install                 # JS 依赖 + husky 钩子（postinstall 自动下载默认 VRM 模型）
+pnpm install                  # JS 依赖 + husky 钩子
+pnpm assets:live2d            # 拉取本地 Live2D Cubism Core 与官方样板模型（不入 Git 仓）
 cd server && uv sync && cd .. # Python 依赖
 
 ./scripts/start.sh            # 一键启动桌面端：Tauri 窗口 + vite + sidecar
@@ -138,9 +139,10 @@ cd server && uv sync && cd .. # Python 依赖
 ./scripts/start.sh --web-only # 仅启动浏览器侧：vite（1420）+ sidecar（不开窗口）
 ```
 
-> 默认 VRM 模型由 `scripts/download-vrm-assets.mjs` 按固定来源下载并校验 SHA256。
-> 从公开源码启动时，默认 Mochi 可预览内置的思考和害羞动作。原有六个动作由发行包提供；
-> 你也可以在动作管理中自行导入 `.vrma`。没有待机动作时，角色保持自然站姿。
+> 本地 Live2D Cubism Core 与官方样板模型（Hiyori / Mao）由 `scripts/setup-live2d-assets.mjs`
+> 按锁定版本拉取并校验 SHA-256，保存在 `.gitignore` 覆盖的 `apps/desktop/public/live2d/`；
+> 许可与署名说明见 [LICENSE-ASSETS.md](LICENSE-ASSETS.md)。也可在「装扮」面板一键拖入任意
+> Cubism 3/4/5 `.zip` 角色包（零配置自动探测 `.model3.json`）。
 
 或按需单独启动：
 
@@ -158,7 +160,7 @@ pnpm dev                     # Tauri 桌面应用（开发模式，需 Rust 环�
 | ---------- | -------------------------------------------------------------------- |
 | 桌面壳     | Tauri v2（Rust）                                                     |
 | 前端       | React 19 + TypeScript + Vite                                         |
-| 角色渲染   | Three.js + @pixiv/three-vrm · VRM 模型与 VRMA 动作                   |
+| 角色渲染   | PixiJS 7 + Live2D Cubism 4/5 · 混合态全身常驻与特写陪伴舞台          |
 | Agent 后端 | Python sidecar（FastAPI + LangGraph）                                |
 | 前后端通信 | 本地 WebSocket · [事件协议 v0.1](docs/protocol/agent-events-v0.1.md) |
 

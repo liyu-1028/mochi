@@ -1,40 +1,26 @@
-# 角色资产许可声明 / Character Assets License Notice
+# 角色资产与 Live2D 运行时许可声明 / Character Assets & Live2D License Notice
 
 > 本文件是 Mochi 许可体系的组成部分。根目录 `LICENSE`（MIT）**仅覆盖源代码**；
-> 仓库中的角色资产（VRM 模型、贴图、动作数据等）
-> **不包含在 MIT 授权范围内**，按本文件及各资产目录内的独立许可条款发布。
->
+> Live2D Cubism 运行时与角色资产（`.moc3`、`.model3.json`、贴图、物理与动作数据等）
+> **不包含在 MIT 授权范围内**，按本文件及各自独立许可条款使用与分发。
 
-## 1. 内置角色资产（逐条登记）
+## 1. Live2D Cubism 运行时与内置样板资产
 
-| 资产目录 | 名称 | 作者 | 许可条款 | 备注 |
+| 资产路径（均被 `.gitignore` 忽略，不入 Git 仓） | 名称 | 版权与来源 | 许可条款 | 备注 |
 | --- | --- | --- | --- | --- |
-| `assets/skins/mochi-vrm/` | VRM1_Constraint_Twist_Sample | pixiv Inc.（three-vrm 示例） | [VRM Public License 1.0](https://vrm.dev/licenses/1.0/) 与模型内许可设置 | VRM 1.0；Bone 型 LookAt；`scripts/download-vrm-assets.mjs` 固定 commit 下载 |
-| `assets/VRMA_MotionPack/` | 用户下载的 VRoid 官方七动作包 | pixiv Inc. / VRoid Project | 原始说明：允许本地使用与修改；禁止未经许可分发可提取的动作；商用须署名 | 本版本由维护者确认获准随安装包分发五个选定动作；保留作者署名；原始文件不单独公开 |
-| `server/src/mochi_server/motion/defaults/mochi-vrm/motions/think.vrma` | 思考（Thinking） | 来源为 [tk256ailab/vrm-viewer](https://github.com/tk256ailab/vrm-viewer/blob/main/VRMA/Thinking.vrma) | 维护者确认 Mochi 获准公开上传原始文件并随安装包分发 | 保留原始动作文件及来源署名 |
-| `server/src/mochi_server/motion/defaults/mochi-vrm/motions/shy_shake.vrma` | 害羞（Bashful） | 来源为 [Shapeweld](https://shapeweld.com/tools/vrm-animations#the-clips) | [Shapeweld 素材条款](https://shapeweld.com/terms)，维护者确认 Mochi 获准公开上传原始文件并随安装包分发 | 保留原始动作文件及来源署名 |
-<!-- 2026-09-28：内置静态皮肤（pikachu/eevee/snorlax，pokesprite）已随静态皮肤类型下线移除。
-历史版本（≤ 2026-09-28 之前）曾包含上述三只精灵图皮肤，许可：© Nintendo / Creatures Inc. / GAME FREAK inc.
-（精灵图来源：<https://github.com/msikma/pokesprite>）。 -->
+| `apps/desktop/public/live2d/live2dcubismcore.min.js` | Live2D Cubism Core for Web | Live2D Inc. | [Live2D Proprietary Software License Agreement](https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html) | 闭源专有运行时；由 `scripts/setup-live2d-assets.mjs` 在开发/构建期拉取并校验 SHA-256；个人与年营收 < 1,000 万日元小规模开发者可免费使用，严禁提交进公开源码仓 |
+| `apps/desktop/public/live2d/Hiyori/` | Hiyori（桃濑日和） | Live2D Inc.（CubismWebSamples） | [Live2D Free Material License Agreement](https://www.live2d.com/eula/live2d-free-material-license-agreement_en.html) | 锁定官方仓库 commit SHA 拉取，用于开发验收与个人体验；公开商业发行前应替换为获完整分发授权的 Mochi 原创 Live2D 角色 |
+| `apps/desktop/public/live2d/Mao/` | Mao（虹色真央） | Live2D Inc.（CubismWebSamples） | [Live2D Free Material License Agreement](https://www.live2d.com/eula/live2d-free-material-license-agreement_en.html) | 同上，作为高表现力微表情对照样板 |
 
-## 2. 第三方皮肤包（skin.json 许可字段）
+## 2. 第三方 Live2D 皮肤包（`skin.json` 许可字段）
 
-角色清单的 `license` 字段用于记录许可。分发第三方 VRM 或 VRMA 时须遵循对应素材的许可和署名要求。
+用户通过「装扮」面板导入任意标准 `.zip` 或零配置 Cubism 3/4/5 `.model3.json` 压缩包时，角色清单的 `license` 字段用于记录来源许可。分发第三方 Live2D 模型时，须遵循原作者的许可协议与署名要求。
 
-## 3. 免责声明
+## 3. 开源前端渲染依赖署名
 
-角色资产按「现状」提供。资产引发的授权纠纷由资产提供者承担，
-Mochi 项目保留在接到有效权利通知后下架相关资产的权利。
+- `pixi.js`（MIT License）
+- `pixi-live2d-display-lipsyncpatch`（MIT License）
 
-## 4. README 演示素材
+## 4. 免责声明
 
-`docs/images/mochi-dance.gif` 为应用实际播放的短录制，无配乐。角色为上述
-pixiv VRM 示例；演示动作「愛包ダンスホール」作者为八ツ橋まろん
-（Maron Yatsuhashi）。原包 `Terms_of_service.txt` 允许视频与影像作品使用，
-禁止未授权再分发原始动作；GIF 仅包含渲染画面。本版本由维护者确认已获随安装包分发授权；
-该动作仅作为应用内置动作提供，署名保持不变，原始素材不单独公开。
-作者说明：[动作使用指引](https://maron.fanbox.cc/posts/6813390)。
-
-默认角色的内嵌元数据声明允许再分发和修改后再分发，版权为
-(c) 2022 pixiv Inc.；保持原始模型及许可设置。three-vrm 渲染库的 MIT 许可
-与模型的 VRM 许可分别适用。角色目录的 README 同时随前端资产打包。
+所有第三方角色资产与专有运行时均按「现状」提供。资产引发的授权纠纷由对应资产提供者承担，Mochi 项目保留在接到有效权利通知后下架或替换相关引用的权利。

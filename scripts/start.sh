@@ -30,7 +30,7 @@ port_in_use() {
 }
 
 http_ok() {
-  curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$1$2"
+  curl -s -o /dev/null --max-time 2 "http://localhost:$1$2" || curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$1$2"
 }
 
 wait_http() { # wait_http <port> <path> <秒数> <名称>
@@ -50,10 +50,11 @@ command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
-# 兜底清理上一轮可能残留的 Tauri 窗口 / vite（避免 strictPort 启动失败）
+# 兜底清理上一轮可能残留的 Tauri 窗口 / vite / 旧 sidecar（避免 strictPort 与旧版后端占端口）
 prune_stale() {
   pkill -f "target/debug/mochi-desktop" 2>/dev/null || true
   pkill -f "mochi/node_modules/.pnpm/.*vite" 2>/dev/null || true
+  pkill -f "uvicorn mochi_server.main:app" 2>/dev/null || true
   # 给端口释放一点时间
   sleep 1
 }
@@ -78,7 +79,7 @@ WEB_ONLY=false
 [ "${1:-}" = "--web-only" ] && WEB_ONLY=true
 
 # ---------------------------------------------------------------------------
-# 公共：Ollama（可选）与默认 VRM 资源
+# 公共：Ollama（可选）与本地 Live2D 运行时/样板资源
 # ---------------------------------------------------------------------------
 
 if command_exists ollama; then
@@ -93,7 +94,7 @@ else
   echo "· 未检测到 Ollama：可后续在设置面板填云端 Key，或先用试用模式"
 fi
 
-node "${ROOT}/scripts/download-vrm-assets.mjs" || exit 1
+node "${ROOT}/scripts/setup-live2d-assets.mjs" || exit 1
 
 # ---------------------------------------------------------------------------
 # 模式 1：默认（桌面端）—— `pnpm dev` 自动管 vite + sidecar

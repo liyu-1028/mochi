@@ -56,15 +56,15 @@
 
 ## 4. 客户端 → 服务端：命令
 
-| type               | 说明                                                        | data 字段                                                              |
-| ------------------ | ----------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `hello`            | 握手                                                        | `versions: string[]`，`client: {name, version}`                        |
-| `ping`             | 保活/RTT                                                    | `token?: string`（原样回传）                                           |
-| `chat.send`        | 发起对话回合                                                | `runId`（客户端生成 UUID），`sessionId`，`text`，`attachments?`        |
-| `chat.cancel`      | 取消生成，丢弃后续输出                                      | `runId`                                                                |
-| `chat.interrupt`   | 打断播报（停 TTS/展示，保留已生成内容；语音 barge-in 场景） | `runId`                                                                |
-| `tool.confirm`     | 危险工具确认（功能清单 6.5，M1-S4）                         | `runId`，`toolCallId`，`decision: allow \| deny`，`remember?: boolean` |
-| `companion.signal` | 陪伴信号上报（M-D，调研报告 §8.2）                          | 见下方说明                                                             |
+| type               | 说明                                                        | data 字段                                                                                                                                                                                   |
+| ------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hello`            | 握手                                                        | `versions: string[]`，`client: {name, version}`                                                                                                                                             |
+| `ping`             | 保活/RTT                                                    | `token?: string`（原样回传）                                                                                                                                                                |
+| `chat.send`        | 发起对话回合                                                | `runId`（客户端生成 UUID），`sessionId`，`text`，`attachments?`，`bodyState?`（可选具身状态快照：activity/mood/energy/refusing/relationTier/projectSummary?/recentEvents?/offlineSummary?） |
+| `chat.cancel`      | 取消生成，丢弃后续输出                                      | `runId`                                                                                                                                                                                     |
+| `chat.interrupt`   | 打断播报（停 TTS/展示，保留已生成内容；语音 barge-in 场景） | `runId`                                                                                                                                                                                     |
+| `tool.confirm`     | 危险工具确认（功能清单 6.5，M1-S4）                         | `runId`，`toolCallId`，`decision: allow \| deny`，`remember?: boolean`                                                                                                                      |
+| `companion.signal` | 陪伴信号上报（M-D，调研报告 §8.2）                          | 见下方说明                                                                                                                                                                                  |
 
 `chat.cancel` 与 `chat.interrupt` 的语义区别（功能清单 4.2 / 5.3）：
 

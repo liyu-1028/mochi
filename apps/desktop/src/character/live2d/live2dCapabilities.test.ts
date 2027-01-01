@@ -22,13 +22,17 @@ describe("Live2D 能力探测与命中区归类（L1）", () => {
     expect(caps.motionGroups).toEqual(["Idle", "TapBody"]);
   });
 
-  it("prioritizes explicit Head/Face HitAreas and falls back to anatomical ratio for generic Body", () => {
-    expect(classifyLive2DHitZone(["Head"], 0.6, "ambient")).toBe("Head");
+  it("prioritizes explicit Face/Hair HitAreas, splits generic Head into crown/face, and falls back to anatomical ratio", () => {
+    expect(classifyLive2DHitZone(["Head"], 0.08, "ambient")).toBe("Head");
+    expect(classifyLive2DHitZone(["Head"], 0.18, "ambient")).toBe("Face");
+    expect(classifyLive2DHitZone(["Hair"], 0.3, "ambient")).toBe("Head");
     expect(classifyLive2DHitZone(["FaceCheek"], 0.7, "ambient")).toBe("Face");
-    // 泛化 Body HitArea 按全身/特写比例切分
-    expect(classifyLive2DHitZone(["Body"], 0.12, "ambient")).toBe("Head");
-    expect(classifyLive2DHitZone(["Body"], 0.25, "ambient")).toBe("Face");
+    // 泛化 Body HitArea（如 Hiyori 全身）按头顶 / 脸颊 / 身体解剖比例切分
+    expect(classifyLive2DHitZone(["Body"], 0.08, "ambient")).toBe("Head");
+    expect(classifyLive2DHitZone(["Body"], 0.18, "ambient")).toBe("Face");
     expect(classifyLive2DHitZone(["Body"], 0.55, "ambient")).toBe("Body");
-    expect(classifyLive2DHitZone([], 0.4, "companion")).toBe("Face");
+    expect(classifyLive2DHitZone([], 0.15, "companion")).toBe("Head");
+    expect(classifyLive2DHitZone([], 0.34, "companion")).toBe("Face");
+    expect(classifyLive2DHitZone([], 0.7, "companion")).toBe("Body");
   });
 });

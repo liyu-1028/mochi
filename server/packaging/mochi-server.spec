@@ -11,7 +11,6 @@
 # - console=False：用户全程不接触终端（1.2 验收）；终端手动运行时 stderr 仍可见
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 from pathlib import Path
-import os
 
 # uvicorn 用 importlib 动态挑选 loop/http/websocket/lifespan 实现，静态分析追踪不到；
 # 显式声明后 PyInstaller 会分析这些模块并连带收集 uvloop/httptools/websockets。
@@ -38,11 +37,9 @@ datas = collect_data_files("keyring")  # backends.toml 等优先级配置
 datas += collect_data_files("certifi")  # cacert.pem
 server_dir = Path(SPECPATH).parent
 public_motions = server_dir / "src/mochi_server/motion/defaults/mochi-vrm"
-datas += [(str(public_motions), "mochi_server/motion/defaults/mochi-vrm")]
-# 原有六个动作由 CI 从发布草稿获取，与源码中的动作一起打包。
+if public_motions.is_dir():
+    datas += [(str(public_motions), "mochi_server/motion/defaults/mochi-vrm")]
 local_motions = server_dir.parent / "assets/local-motions/mochi-vrm-defaults"
-if os.environ.get("MOCHI_RELEASE_BUILD") == "1" and not (local_motions / "index.json").is_file():
-    raise RuntimeError("发布构建缺少已授权的 Mochi 内置动作素材")
 if local_motions.is_dir():
     datas += [(str(local_motions), "mochi_server/motion/defaults/mochi-vrm-release")]
 
