@@ -19,6 +19,7 @@ import {
 } from "../api/selfStateClient";
 import type { TouchZone } from "../character/reflexRules";
 import { microAudio, type MicroAudioPlayer, type MicroSoundKind } from "../character/microAudio";
+import { loadStagePrefs } from "../character/stagePrefs";
 import { appraiseEvent } from "./appraisal";
 import { BehaviorStateMachine, MVL_BEHAVIORS, type BehaviorId } from "./behaviorGraph";
 import { EmotionField, type EmotionSample } from "./emotionField";
@@ -55,6 +56,7 @@ export interface LifeformRuntimeOptions {
 const SAVE_THROTTLE_MS = 8000;
 const POKE_WINDOW_MS = 12_000;
 const ANNOYED_REFUSAL_MS = 45_000;
+const HIGHLIGHT_TTL_MS = 5 * 60_000;
 
 export class LifeformRuntime {
   private readonly store: SelfStateClient;
@@ -86,10 +88,11 @@ export class LifeformRuntime {
   /** 最近高显著互动短语（5 分钟内随 chat.send 上报给 LLM，消灭双脑失忆） */
   private recentHighlights: Array<{ tsMs: number; text: string }> = [];
   private offlineSummaryDelivered = false;
+  private pendingUserMessages: Array<{ nowMs: number; shippedOfflineSummary: boolean }> = [];
 
-  // 本地 UI 偏好（微声默认开启、视觉微符号默认开启）
-  private microAudioEnabled = true;
-  private visualEmotesEnabled = true;
+  // 本地 UI 偏好（从 stagePrefs 单一事实源加载，切 Tab/重启不丢）
+  private microAudioEnabled = loadStagePrefs().microAudioEnabled;
+  private visualEmotesEnabled = loadStagePrefs().visualEmotesEnabled;
   private externalAudioPlaying: boolean | null = null;
   private currentFocused = false;
 
@@ -135,6 +138,14 @@ export class LifeformRuntime {
       this.recorder = new SessionRecorder(nowMs, sim.offlineMs);
       this.lastEmotion = this.emotionField.sample();
       this.hydrated = true;
+      // 回放在水合完成前暂存的用户对话互动，防止首屏发送消息丢失关系更新
+      if (this.pendingUserMessages.length > 0) {
+        const queued = this.pendingUserMessages;
+        this.pendingUserMessages = [];
+        for (const item of queued) {
+          this.applyUserMessageLocked(item.nowMs, item.shippedOfflineSummary);
+        }
+      }
       this.dirty = true;
       await this.flushSave(nowMs, true);
       return sim;
@@ -247,6 +258,10 @@ export class LifeformRuntime {
       if (rel.clearsAnnoyedRefusal) {
         this.annoyedRefusalUntilMs = 0;
         this.pokeTimestamps = [];
+        // 同步复位效用决策器，防止 minDwellMs(6s) 未满导致 1.8s 后重新变脸回 refuse_annoyed
+        if (this.decider.currentBehavior === "refuse_annoyed") {
+          this.decider.forceBehavior("stand_idle", nowMs);
+        }
       }
       this.state.needs.social = Math.max(0, this.state.needs.social - 14);
       this.pushHighlight(wasAnnoyed ? "刚被轻抚安抚后心情和好了" : "刚被温柔轻抚了头顶", nowMs);
@@ -262,7 +277,23 @@ export class LifeformRuntime {
       return;
     }
 
-    // 戳击反应链（脸/身体/连续轻戳）
+    // 轻点身体唤起聊天：温和回应，不走“戳脸”惊吓/扣分/赌气分支，不写入伪造戳脸高光
+    if (zone === "Body" && !repeated) {
+      this.state.needs.social = Math.max(0, this.state.needs.social - 6);
+      this.emotionField.applyPerturbation({
+        delta: { p: 0.06, a: 0.08, d: 0.02 },
+        salience: 0.35,
+        source: "touch",
+        rule: "body_wake",
+        summary: "轻点身体唤起对话",
+        tsMs: nowMs,
+      });
+      this.lastEmotion = this.emotionField.sample();
+      this.dirty = true;
+      return;
+    }
+
+    // 戳击反应链（脸颊或连续戳击）
     this.pokeTimestamps = [
       ...this.pokeTimestamps.filter((t) => nowMs - t <= POKE_WINDOW_MS),
       nowMs,
@@ -271,7 +302,6 @@ export class LifeformRuntime {
 
     this.machine.hardInterrupt("poked");
     this.reflexLockUntilMs = nowMs + 1100;
-    this.playSound("poke", nowMs);
 
     const outcome = appraiseEvent("poke", {
       relation: this.state.relation,
@@ -289,9 +319,11 @@ export class LifeformRuntime {
 
     if (pokeCount >= 3 || (busyWithProject && pokeCount >= 2)) {
       this.annoyedRefusalUntilMs = nowMs + ANNOYED_REFUSAL_MS;
+      // 触发赌气拒绝时直接播放 sigh，避免同毫秒先播 poke 导致 sigh 被 280ms 节流吞掉
       this.playSound("sigh", nowMs);
       this.pushHighlight("刚被连续戳了好几下有点烦", nowMs);
     } else {
+      this.playSound("poke", nowMs);
       this.pushHighlight("刚被戳了一下脸颊", nowMs);
     }
     this.dirty = true;
@@ -331,17 +363,33 @@ export class LifeformRuntime {
   }
 
   /** 用户发来文字/语音对话（L3 双脑合一）：更新社交需求、温和关系计分并落盘。 */
-  onUserMessage(nowMs = this.nowFn()): void {
+  onUserMessage(nowMs = this.nowFn(), shippedOfflineSummary = false): void {
+    if (!this.hydrated && this.hydratePromise) {
+      this.pendingUserMessages.push({ nowMs, shippedOfflineSummary });
+      return;
+    }
+    this.applyUserMessageLocked(nowMs, shippedOfflineSummary);
+  }
+
+  private applyUserMessageLocked(nowMs: number, shippedOfflineSummary: boolean): void {
     const rolled = this.recorder.recordInteraction(nowMs);
     if (rolled) void this.store.appendEvent(this.recorder.toSelfStateEvent(rolled));
     this.state.needs.social = Math.max(0, this.state.needs.social - 16);
     const rel = updateRelation(this.state.relation, "user_replied", nowMs);
     this.state.relation = rel.relation;
-    // 主动搭话也会小幅缓和赌气剩余时长，让对话可以自然哄好她
+    // 主动搭话也会小幅缓和赌气剩余时长，并在清零时同步复位决策器
     if (this.annoyedRefusalUntilMs > nowMs) {
       this.annoyedRefusalUntilMs = Math.max(nowMs, this.annoyedRefusalUntilMs - 15_000);
+      if (
+        this.annoyedRefusalUntilMs <= nowMs &&
+        this.decider.currentBehavior === "refuse_annoyed"
+      ) {
+        this.decider.forceBehavior("stand_idle", nowMs);
+      }
     }
-    this.offlineSummaryDelivered = true;
+    if (shippedOfflineSummary) {
+      this.offlineSummaryDelivered = true;
+    }
     this.dirty = true;
   }
 
@@ -382,13 +430,14 @@ export class LifeformRuntime {
   buildBodyStateSnapshot(nowMs = this.nowFn()): BodyStateSnapshot {
     const snap = this.snapshot();
     const freshHighlights = this.recentHighlights
-      .filter((item) => nowMs - item.tsMs <= 5 * 60_000)
+      .filter((item) => nowMs - item.tsMs <= HIGHLIGHT_TTL_MS)
       .slice(-2)
       .map((item) => item.text);
+    const clampedEnergy = Math.min(100, Math.max(0, Math.round(this.state.needs.energy)));
     const out: BodyStateSnapshot = {
       activity: snap.activityWord,
       mood: snap.emotion.moodWord,
-      energy: Math.round(this.state.needs.energy),
+      energy: clampedEnergy,
       refusing: snap.refusing,
       relationTier: snap.relationTier,
       projectSummary: snap.projectSummary,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .events import ACTION_CHANNELS, SEMANTIC_ACTIONS
 
@@ -61,6 +61,19 @@ class SkinManifest(BaseModel):
     credits: dict[str, str] = Field(default_factory=dict)
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("model_file")
+    @classmethod
+    def _validate_model_file(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("modelFile 不能为空")
+        if cleaned.startswith("/") or "\\" in cleaned or (len(cleaned) >= 2 and cleaned[1] == ":"):
+            raise ValueError(f"modelFile 必须为相对 POSIX 路径：{value}")
+        parts = [p for p in cleaned.split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts):
+            raise ValueError(f"modelFile 包含非法路径段：{value}")
+        return cleaned
 
     @model_validator(mode="after")
     def _validate_actions(self) -> SkinManifest:

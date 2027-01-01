@@ -53,9 +53,24 @@ export class MicroAudioPlayer {
     if (nowMs - this.lastPlayedAt < 280) return false;
 
     const ctx = this.ensureContext();
-    if (!ctx || ctx.state !== "running") return false;
+    if (!ctx) return false;
+    if (ctx.state === "suspended") {
+      // 首次用户手势内 AudioContext 尚未完成异步 resume 时，恢复后立即补播一次
+      this.lastPlayedAt = nowMs;
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === "running") this.triggerSynth(ctx, kind);
+        })
+        .catch(() => undefined);
+      return true;
+    }
+    if (ctx.state !== "running") return false;
     this.lastPlayedAt = nowMs;
+    return this.triggerSynth(ctx, kind);
+  }
 
+  private triggerSynth(ctx: AudioContext, kind: MicroSoundKind): boolean {
     try {
       const t0 = ctx.currentTime;
       const master = ctx.createGain();

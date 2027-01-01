@@ -311,24 +311,40 @@ def import_zip_skin(
                 status_code=422, detail=f"zip 内缺少模型文件：{manifest.model_file}"
             )
 
-        skin_dir = get_skins_dir() / target_id
+        skins_root = get_skins_dir()
+        skin_dir = skins_root / target_id
         _assert_safe_paths(zf, skin_dir)
         _validate_live2d_zip(zf, model_entry, info_by_norm)
-        _extract_safe(zf, skin_dir, prefix)
 
-        if synthesized or target_id != original_id:
+        # 全程在同父目录临时目录内解包并写 skin.json，完成后原子 rename 落位，消除并发覆盖与半写残留
+        staging_dir = skins_root / f".staging-{target_id}-{uuid.uuid4().hex[:8]}"
+        try:
+            _extract_safe(zf, staging_dir, prefix)
+            if synthesized or target_id != original_id:
+                try:
+                    (staging_dir / "skin.json").write_text(
+                        json.dumps(
+                            manifest.model_dump(by_alias=True, exclude_none=True),
+                            ensure_ascii=False,
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+                except OSError as exc:
+                    raise HTTPException(
+                        status_code=422, detail=f"写入 skin.json 失败：{exc}"
+                    ) from exc
             try:
-                (skin_dir / "skin.json").write_text(
-                    json.dumps(
-                        manifest.model_dump(by_alias=True, exclude_none=True),
-                        ensure_ascii=False,
-                        indent=2,
-                    ),
-                    encoding="utf-8",
-                )
+                os.rename(staging_dir, skin_dir)
             except OSError as exc:
-                shutil.rmtree(skin_dir, ignore_errors=True)
-                raise HTTPException(status_code=422, detail=f"写入 skin.json 失败：{exc}") from exc
+                if skin_dir.exists():
+                    raise HTTPException(
+                        status_code=409, detail=f"皮肤 ID 已存在：{target_id}"
+                    ) from exc
+                raise HTTPException(status_code=422, detail=f"保存皮肤目录失败：{exc}") from exc
+        except Exception:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
 
         registry.add_user_skin(manifest)
         return manifest

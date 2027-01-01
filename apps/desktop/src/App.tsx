@@ -36,6 +36,7 @@ import { useSettingsHydration } from "./hooks/useSettingsHydration";
 import { useSidecarStatus } from "./hooks/useSidecarStatus";
 import { useTTS } from "./hooks/useTTS";
 import { ttsPlayer } from "./character/ttsPlayer";
+import { microAudio } from "./character/microAudio";
 import { useI18n } from "./i18n";
 import { applyCharacterLayout } from "./layout/applyWindowLayout";
 import {
@@ -118,7 +119,7 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
-    void applyCharacterLayout(layout);
+    void applyCharacterLayout(layout).catch(() => undefined);
   }, [layout]);
 
   // 点击区域收敛：角色本体命中判定由 VrmStage 提供；窗口内其余 UI（dock/气泡/菜单）始终可交互，透明区域穿透
@@ -178,10 +179,13 @@ export default function App() {
   // 语言设置事实源在 sidecar config；启动时同步，sidecar 未就绪则重试数次
   useSettingsHydration();
 
-  // TTS 播报编排（M1-S2，5.1）；任意点击解锁 AudioContext（autoplay 策略）
+  // TTS 播报编排（M1-S2，5.1）；任意点击同步解锁 TTS 与本地微声 AudioContext（autoplay 策略）
   useTTS();
   useEffect(() => {
-    const unlock = () => ttsPlayer.unlock();
+    const unlock = () => {
+      ttsPlayer.unlock();
+      microAudio.unlock();
+    };
     window.addEventListener("pointerdown", unlock);
     return () => window.removeEventListener("pointerdown", unlock);
   }, []);

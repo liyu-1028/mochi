@@ -121,6 +121,8 @@ export interface ConversationState {
   status: ConnectionStatus;
   characterState: CharacterState;
   emotion: Emotion | null;
+  /** 情绪事件递增序号：连续相同情绪（如 happy -> happy）也触发下游情绪场同步 */
+  emotionSeq: number;
   messages: ChatMessage[];
   /** 当前回合的工具调用序列（run 开始时清空；chip 列表数据源） */
   toolCalls: ToolCallView[];
@@ -184,6 +186,7 @@ export const useConversation = create<ConversationState>()((set, get) => ({
       messages: [],
       characterState: "idle",
       emotion: null,
+      emotionSeq: 0,
       activeRunId: null,
       toolCalls: [],
       pendingConfirm: null,
@@ -201,6 +204,7 @@ export const useConversation = create<ConversationState>()((set, get) => ({
   status: "disconnected",
   characterState: "idle",
   emotion: null,
+  emotionSeq: 0,
   messages: [],
   toolCalls: [],
   pendingConfirm: null,
@@ -386,7 +390,7 @@ export const useConversation = create<ConversationState>()((set, get) => ({
         //（cue 表演优先；服务端已同规则双保险）
         const emotionRunId = typeof data.runId === "string" ? data.runId : null;
         if (emotionRunId !== null && get().cueRunIds.includes(emotionRunId)) break;
-        set({ emotion: data.emotion as Emotion });
+        set((s) => ({ emotion: data.emotion as Emotion, emotionSeq: s.emotionSeq + 1 }));
         break;
       }
 

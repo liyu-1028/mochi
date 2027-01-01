@@ -1,7 +1,8 @@
 //! 持久自我状态库本地文件存储（单写者互斥锁 + 跨平台崩溃安全原子落盘 + 快照与损坏恢复）。
 
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -47,27 +48,29 @@ impl SelfStateStore {
         Ok(())
     }
 
-    /// 读取状态主体；首次运行返回默认值；若主文件损坏则回退到最近有效快照。
+    /// 读取状态主体；首次运行返回默认值；若主文件损坏则回退到最近有效快照并写回主文件。
     pub fn load(&self, now_ms: i64) -> Result<LoadReport, String> {
         let _guard = self.lock.lock().map_err(|_| "状态锁异常".to_string())?;
+        self.load_locked(now_ms)
+    }
+
+    fn load_locked(&self, now_ms: i64) -> Result<LoadReport, String> {
         self.ensure_dirs()?;
         let path = self.state_path();
 
-        if !path.exists() {
-            return Ok(LoadReport {
-                state: SelfState::default_at(now_ms),
-                recovered_from_snapshot: false,
-                migrated_from: None,
-                warning: None,
-            });
-        }
-
         let raw_bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok(LoadReport {
+                    state: SelfState::default_at(now_ms),
+                    recovered_from_snapshot: false,
+                    migrated_from: None,
+                    warning: None,
+                });
+            }
             Err(err) => {
-                return Ok(
-                    self.recover_from_snapshots(now_ms, format!("读取 state.json 失败：{err}"))
-                );
+                // 瞬时占用/权限错误不得静默回退默认空状态，防止后续自动保存覆盖完好的原文件
+                return Err(format!("读取 state.json 失败：{err}"));
             }
         };
 
@@ -75,9 +78,11 @@ impl SelfStateStore {
             Ok(val) => val,
             Err(err) => {
                 self.quarantine_corrupt_file(&path, now_ms);
-                return Ok(
-                    self.recover_from_snapshots(now_ms, format!("state.json 解析损坏：{err}"))
-                );
+                return Ok(self.recover_and_persist_snapshot(
+                    &path,
+                    now_ms,
+                    format!("state.json 解析损坏：{err}"),
+                ));
             }
         };
 
@@ -100,14 +105,24 @@ impl SelfStateStore {
             }
             Err(err) => {
                 self.quarantine_corrupt_file(&path, now_ms);
-                Ok(self.recover_from_snapshots(now_ms, format!("状态迁移失败：{err}")))
+                Ok(
+                    self.recover_and_persist_snapshot(
+                        &path,
+                        now_ms,
+                        format!("状态迁移失败：{err}"),
+                    ),
+                )
             }
         }
     }
 
     /// 崩溃安全写入状态主体，并在每日首次写入前留存快照（最多保留最近 3 天）。
-    pub fn save(&self, mut state: SelfState, now_ms: i64) -> Result<SelfState, String> {
+    pub fn save(&self, state: SelfState, now_ms: i64) -> Result<SelfState, String> {
         let _guard = self.lock.lock().map_err(|_| "状态锁异常".to_string())?;
+        self.save_locked(state, now_ms)
+    }
+
+    fn save_locked(&self, mut state: SelfState, now_ms: i64) -> Result<SelfState, String> {
         self.ensure_dirs()?;
 
         state.version = CURRENT_SCHEMA_VERSION;
@@ -157,8 +172,12 @@ impl SelfStateStore {
         kind_filter: Option<&str>,
     ) -> Result<Vec<SelfStateEvent>, String> {
         let _guard = self.lock.lock().map_err(|_| "状态锁异常".to_string())?;
+        Ok(self.recent_events_locked(limit, kind_filter))
+    }
+
+    fn recent_events_locked(&self, limit: usize, kind_filter: Option<&str>) -> Vec<SelfStateEvent> {
         if limit == 0 || !self.root.exists() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         let capped = limit.min(MAX_RETAINED_TRACE_EVENTS);
         let mut files = self.list_event_files();
@@ -167,41 +186,57 @@ impl SelfStateStore {
         files.reverse();
 
         let mut collected: Vec<SelfStateEvent> = Vec::with_capacity(capped);
+        let mut line_buf = Vec::new();
         for path in files {
-            if collected.len() >= capped {
+            let need = capped.saturating_sub(collected.len());
+            if need == 0 {
                 break;
             }
             let Ok(file) = File::open(&path) else {
                 continue;
             };
-            let reader = BufReader::new(file);
-            let mut month_events = Vec::new();
-            for line in reader.lines().map_while(Result::ok) {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(evt) = serde_json::from_str::<SelfStateEvent>(trimmed) {
-                    if kind_filter.is_none_or(|k| evt.kind == k) {
-                        month_events.push(evt);
+            let mut reader = BufReader::new(file);
+            // 仅维护尾部滑动窗口，避免整月全量反序列化；按字节逐行读取，单行损坏/非法 UTF-8 仅跳过不截断后续日志
+            let mut window: VecDeque<SelfStateEvent> = VecDeque::with_capacity(need);
+            loop {
+                line_buf.clear();
+                match reader.read_until(b'\n', &mut line_buf) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let Ok(text) = std::str::from_utf8(&line_buf) else {
+                            continue;
+                        };
+                        let trimmed = text.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(evt) = serde_json::from_str::<SelfStateEvent>(trimmed) {
+                            if kind_filter.is_none_or(|k| evt.kind == k) {
+                                if window.len() == need {
+                                    window.pop_front();
+                                }
+                                window.push_back(evt);
+                            }
+                        }
                     }
+                    Err(_) => break,
                 }
             }
-            month_events.reverse();
-            for evt in month_events {
+            while let Some(evt) = window.pop_back() {
                 collected.push(evt);
                 if collected.len() >= capped {
                     break;
                 }
             }
         }
-        Ok(collected)
+        collected
     }
 
-    /// 导出完整快照 JSON（包含当前主体状态与最近事件）。
+    /// 导出完整快照 JSON（单次持锁确保状态与事件日志原子一致）。
     pub fn export_json(&self, now_ms: i64) -> Result<String, String> {
-        let loaded = self.load(now_ms)?;
-        let events = self.recent_events(MAX_RETAINED_TRACE_EVENTS, None)?;
+        let _guard = self.lock.lock().map_err(|_| "状态锁异常".to_string())?;
+        let loaded = self.load_locked(now_ms)?;
+        let events = self.recent_events_locked(MAX_RETAINED_TRACE_EVENTS, None);
         let bundle = serde_json::json!({
             "exportedAtMs": now_ms,
             "schemaVersion": CURRENT_SCHEMA_VERSION,
@@ -213,22 +248,25 @@ impl SelfStateStore {
 
     /// 恢复默认状态（清空项目、关系、漂移与自我叙述，保留备份快照）。
     pub fn reset_default(&self, now_ms: i64) -> Result<SelfState, String> {
+        let _guard = self.lock.lock().map_err(|_| "状态锁异常".to_string())?;
         let fresh = SelfState::default_at(now_ms);
-        self.save(fresh, now_ms)
+        self.save_locked(fresh, now_ms)
     }
 
-    /// 清除情景记忆与自我叙述（删除事件日志并重置 `self_narrative`，保留人格与授权设置）。
+    /// 清除情景记忆与自我叙述（单次持锁，删除事件日志并传播非 NotFound 错误）。
     pub fn clear_memories(&self, now_ms: i64) -> Result<SelfState, String> {
-        let mut loaded = self.load(now_ms)?;
-        {
-            let _guard = self.lock.lock().map_err(|_| "状态锁异常".to_string())?;
-            for path in self.list_event_files() {
-                let _ = fs::remove_file(path);
+        let _guard = self.lock.lock().map_err(|_| "状态锁异常".to_string())?;
+        let mut loaded = self.load_locked(now_ms)?;
+        for path in self.list_event_files() {
+            if let Err(err) = fs::remove_file(&path) {
+                if err.kind() != io::ErrorKind::NotFound {
+                    return Err(format!("删除事件日志 {} 失败：{err}", path.display()));
+                }
             }
         }
         loaded.state.self_narrative = SelfNarrative::default();
         loaded.state.last_reflection_at_ms = None;
-        self.save(loaded.state, now_ms)
+        self.save_locked(loaded.state, now_ms)
     }
 
     pub fn health(&self) -> Result<HealthReport, String> {
@@ -289,6 +327,25 @@ impl SelfStateStore {
     fn quarantine_corrupt_file(&self, path: &Path, now_ms: i64) {
         let backup = self.root.join(format!("state.corrupt-{now_ms}.json"));
         let _ = fs::rename(path, backup);
+    }
+
+    fn recover_and_persist_snapshot(
+        &self,
+        state_path: &Path,
+        now_ms: i64,
+        reason: String,
+    ) -> LoadReport {
+        let mut report = self.recover_from_snapshots(now_ms, reason);
+        if report.recovered_from_snapshot {
+            // 将恢复出的快照立即原子写回 state.json，避免后续 load()/export_json() 命中 NotFound 变为空状态
+            if let Ok(encoded) = serde_json::to_vec_pretty(&report.state) {
+                if let Err(err) = atomic_write_bytes(state_path, &encoded) {
+                    let prev = report.warning.take().unwrap_or_default();
+                    report.warning = Some(format!("{prev}（写回主文件失败：{err}）"));
+                }
+            }
+        }
+        report
     }
 
     fn recover_from_snapshots(&self, now_ms: i64, reason: String) -> LoadReport {
@@ -371,12 +428,17 @@ fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
         .unwrap_or("state.json");
     let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
 
-    {
+    let write_res = (|| -> Result<(), String> {
         let mut tmp = File::create(&tmp_path).map_err(|e| format!("创建临时文件失败：{e}"))?;
         tmp.write_all(bytes)
             .map_err(|e| format!("写入临时文件失败：{e}"))?;
         tmp.sync_all()
             .map_err(|e| format!("刷盘临时文件失败：{e}"))?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
 
     replace_file_cross_platform(&tmp_path, target).inspect_err(|_| {
@@ -384,29 +446,9 @@ fn atomic_write_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-#[cfg(not(windows))]
 fn replace_file_cross_platform(tmp_path: &Path, target: &Path) -> Result<(), String> {
+    // Rust std::fs::rename 在 POSIX (rename) 与 Windows (ReplaceIfExists=TRUE) 均单步原子覆盖目标文件
     fs::rename(tmp_path, target).map_err(|e| format!("原子替换状态文件失败：{e}"))
-}
-
-#[cfg(windows)]
-fn replace_file_cross_platform(tmp_path: &Path, target: &Path) -> Result<(), String> {
-    if !target.exists() {
-        return fs::rename(tmp_path, target).map_err(|e| format!("写入状态文件失败：{e}"));
-    }
-    let bak_path =
-        target.with_extension(format!("bak.{}", TEMP_SEQ.fetch_add(1, Ordering::Relaxed)));
-    fs::rename(target, &bak_path).map_err(|e| format!("备份旧状态文件失败：{e}"))?;
-    match fs::rename(tmp_path, target) {
-        Ok(()) => {
-            let _ = fs::remove_file(&bak_path);
-            Ok(())
-        }
-        Err(err) => {
-            let _ = fs::rename(&bak_path, target);
-            Err(format!("替换状态文件失败（已回滚旧文件）：{err}"))
-        }
-    }
 }
 
 pub fn default_now_ms() -> i64 {
@@ -566,6 +608,69 @@ mod tests {
 
         let reset = store.reset_default(dec_ms + 4000).unwrap();
         assert_eq!(reset.personality.sliders.curiosity, 60.0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 快照恢复自动写回主文件且坏行不截断同月后续日志() {
+        let (store, dir) = temp_store("recover_and_utf8");
+        let t0 = 1_767_000_000_000_i64;
+        let mut s = SelfState::default_at(t0);
+        s.session_count = 7;
+        store.save(s.clone(), t0).unwrap();
+        // 第二次保存生成 daily 快照
+        s.session_count = 8;
+        store.save(s, t0 + 1000).unwrap();
+
+        // 破坏主文件：首次 load 应从快照恢复并立即写回 state.json
+        fs::write(dir.join(STATE_FILE_NAME), b"{corrupt").unwrap();
+        let rec = store.load(t0 + 2000).unwrap();
+        assert!(rec.recovered_from_snapshot);
+        assert_eq!(rec.state.session_count, 7);
+        assert!(dir.join(STATE_FILE_NAME).is_file());
+
+        // 二次 load 不应因缺少 state.json 退回默认值
+        let second = store.load(t0 + 3000).unwrap();
+        assert!(!second.recovered_from_snapshot);
+        assert_eq!(second.state.session_count, 7);
+
+        // 向同月事件日志写入「合法行 + 损坏非 UTF-8 行 + 合法新行」，必须读到两条合法事件
+        let month = format_month_ym(t0);
+        let log_path = dir.join(format!("events-{month}.jsonl"));
+        let e1 = serde_json::to_string(&SelfStateEvent {
+            id: "ok-1".to_string(),
+            ts_ms: t0,
+            kind: "trace".to_string(),
+            source: "test".to_string(),
+            rule: None,
+            summary: "第一条".to_string(),
+            delta: None,
+            meta: None,
+        })
+        .unwrap();
+        let e2 = serde_json::to_string(&SelfStateEvent {
+            id: "ok-2".to_string(),
+            ts_ms: t0 + 100,
+            kind: "trace".to_string(),
+            source: "test".to_string(),
+            rule: None,
+            summary: "第二条".to_string(),
+            delta: None,
+            meta: None,
+        })
+        .unwrap();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(e1.as_bytes());
+        raw.push(b'\n');
+        raw.extend_from_slice(&[0xff, 0xfe, b'{', b'\n']);
+        raw.extend_from_slice(e2.as_bytes());
+        raw.push(b'\n');
+        fs::write(&log_path, raw).unwrap();
+
+        let events = store.recent_events(10, None).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].id, "ok-2");
+        assert_eq!(events[1].id, "ok-1");
         let _ = fs::remove_dir_all(&dir);
     }
 }

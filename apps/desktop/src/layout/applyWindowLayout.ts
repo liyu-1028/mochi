@@ -16,8 +16,10 @@ import {
   type CharacterLayout,
 } from "./characterLayout";
 
-export async function applyCharacterLayout(layout: CharacterLayout): Promise<void> {
-  if (!("__TAURI_INTERNALS__" in window)) return;
+let inFlight: Promise<void> | null = null;
+let pendingLayout: CharacterLayout | null = null;
+
+async function applySingleLayout(layout: CharacterLayout): Promise<void> {
   const win = getCurrentWindow();
   const [factor, pos, oldSize, monitor] = await Promise.all([
     win.scaleFactor(),
@@ -46,4 +48,25 @@ export async function applyCharacterLayout(layout: CharacterLayout): Promise<voi
     targetY = clamped.y;
   }
   await win.setPosition(new PhysicalPosition(targetX, targetY));
+}
+
+/** 单飞串行队列：快速切换混合态时合并中间过时目标，防止窗口尺寸与位置乱序漂移。 */
+export async function applyCharacterLayout(layout: CharacterLayout): Promise<void> {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  pendingLayout = layout;
+  if (inFlight) {
+    return inFlight;
+  }
+  inFlight = (async () => {
+    try {
+      while (pendingLayout) {
+        const next = pendingLayout;
+        pendingLayout = null;
+        await applySingleLayout(next);
+      }
+    } finally {
+      inFlight = null;
+    }
+  })();
+  return inFlight;
 }

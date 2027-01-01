@@ -102,6 +102,7 @@ export function Live2DStage({
 
   const state = useConversation((s) => s.characterState);
   const conversationEmotion = useConversation((s) => s.emotion);
+  const conversationEmotionSeq = useConversation((s) => s.emotionSeq);
   const ttsPlaying = useTTSState((s) => s.playing);
   const lastTextDelta = useConversation((s) => s.lastTextDelta);
   const lastTextDeltaAt = useConversation((s) => s.lastTextDeltaAt);
@@ -112,6 +113,10 @@ export function Live2DStage({
   interactionOpenRef.current = interactionOpen;
   const effectiveStateRef = useRef(effectiveState);
   effectiveStateRef.current = effectiveState;
+  const ttsPlayingRef = useRef(ttsPlaying);
+  ttsPlayingRef.current = ttsPlaying;
+  const powerSaveRef = useRef(powerSave);
+  powerSaveRef.current = powerSave;
   const modelUrlRef = useRef(modelUrl);
   modelUrlRef.current = modelUrl;
   const skinLabelRef = useRef(skinLabel);
@@ -212,11 +217,11 @@ export function Live2DStage({
     }
   }, [lastTextDeltaAt, lastTextDelta]);
 
-  // 3b. 服务端对话情绪同步至本地快慢情绪场（L3 双向统一）
+  // 3b. 服务端对话情绪同步至本地快慢情绪场（L3 双向统一；按 emotionSeq 触发，连续同情绪不丢失）
   useEffect(() => {
-    if (!ready || !conversationEmotion) return;
+    if (!ready || !conversationEmotion || conversationEmotionSeq === 0) return;
     lifeformRef.current?.onConversationEmotion(conversationEmotion);
-  }, [ready, conversationEmotion]);
+  }, [ready, conversationEmotion, conversationEmotionSeq]);
 
   // 4. 追踪窗口内光标
   useEffect(() => {
@@ -235,12 +240,15 @@ export function Live2DStage({
     void rt
       .hydrate()
       .then(() => {
-        if (alive) publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
+        if (!alive) return;
+        const initialEmotion = useConversation.getState().emotion;
+        if (initialEmotion) rt.onConversationEmotion(initialEmotion);
+        publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
       })
       .catch(() => undefined);
-    const unsubChat = subscribeUserChat(() => {
+    const unsubChat = subscribeUserChat((_text, meta) => {
       if (!alive) return;
-      rt.onUserMessage();
+      rt.onUserMessage(undefined, meta.shippedOfflineSummary);
       publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
     });
 
@@ -411,7 +419,7 @@ export function Live2DStage({
       if (!driver || !rt) return;
 
       const mode = hybridModeRef.current;
-      const targetFps = powerSave ? 20 : mode === "companion" ? 60 : 30;
+      const targetFps = powerSaveRef.current ? 20 : mode === "companion" ? 60 : 30;
       const minIntervalMs = 1000 / targetFps;
       if (nowMs - lastRenderAt < minIntervalMs - 1) return;
       const dtMs = Math.min(100, Math.max(1, nowMs - lastNow));
@@ -422,7 +430,7 @@ export function Live2DStage({
 
       const snap = rt.stepFrame(dtSec, Date.now());
       const focused = focusGuard.getState().active;
-      const speaking = effectiveState === "talking" || ttsPlaying;
+      const speaking = effectiveStateRef.current === "talking" || ttsPlayingRef.current;
 
       // 呼吸与眨眼生理调制
       breath.setModulation({
@@ -463,7 +471,7 @@ export function Live2DStage({
 
       // 语音/文本口型
       let mouthOpen = 0;
-      if (ttsPlaying) {
+      if (ttsPlayingRef.current) {
         mouthOpen = volumeToOpen(ttsPlayer.level());
         mouthRef.current = MOUTH_CLOSED;
       } else {
@@ -471,21 +479,25 @@ export function Live2DStage({
         mouthOpen = mouthRef.current.open;
       }
 
-      // 排水服务端流式 [[cue:...]] 语义动作并驱动 Live2D 实时表情/动作包络
+      // 排水服务端流式 [[cue:...]] 语义动作：遵守协议 §5.6 ttlMs 过期丢弃并逐条应用
       const conv = useConversation.getState();
       if (conv.pendingCues.length > 0) {
         const queued = conv.pendingCues;
+        const nowEpochMs = Date.now();
         conv.consumePendingCues(queued.length);
-        const latest = queued[queued.length - 1]?.cue;
-        const bodyActionId = latest?.channels.body?.actionId;
-        if (bodyActionId) {
-          cuePlayer.trigger(bodyActionId);
-          if (MOTION_GROUP_CUES.has(bodyActionId)) {
-            driver.playMotionGroup("TapBody");
+        const hasTapBody = driver.modelCapabilities?.motionGroups.includes("TapBody") ?? false;
+        for (const item of queued) {
+          if (nowEpochMs - item.ts > item.cue.ttlMs) continue;
+          const bodyActionId = item.cue.channels.body?.actionId;
+          if (bodyActionId) {
+            cuePlayer.trigger(bodyActionId);
+            if (hasTapBody && MOTION_GROUP_CUES.has(bodyActionId)) {
+              driver.playMotionGroup("TapBody");
+            }
           }
-        }
-        if (latest?.channels.face?.emotion) {
-          rt.onConversationEmotion(latest.channels.face.emotion);
+          if (item.cue.channels.face?.emotion) {
+            rt.onConversationEmotion(item.cue.channels.face.emotion);
+          }
         }
       }
       const cueDelta = cuePlayer.step(dtSec);
@@ -509,14 +521,16 @@ export function Live2DStage({
         visualEmotesEnabled: snap.visualEmotesEnabled,
         hybridMode: mode,
       });
-      const targets = applyCueOverlayToParams(baseTargets, cueDelta);
+      const targets = applyCueOverlayToParams(baseTargets, cueDelta, {
+        visualEmotesEnabled: snap.visualEmotesEnabled,
+      });
       const smoothed = smoother.step(targets, dtSec);
       driver.renderFrame(dtMs, smoothed);
     };
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [ready, effectiveState, ttsPlaying, powerSave]);
+  }, [ready]);
 
   // 7. 鼠标点击 / 摸头 / 戳脸 / 拖拽窗体交互
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);

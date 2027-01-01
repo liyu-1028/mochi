@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import threading
 
 from pydantic import ValidationError
 
@@ -56,8 +57,9 @@ class SkinRegistry:
     def __init__(self, http_base_url: str = "") -> None:
         # http_base_url 用于拼用户皮肤资源 URL（lifespan 端口确定后注入）。
         self._http_base_url = http_base_url
+        self._lock = threading.RLock()
         self._user_skins: dict[str, SkinManifest] = {}
-        self._scan_user_skins()
+        self.reload()
 
     def set_base_url(self, url: str) -> None:
         self._http_base_url = url
@@ -71,7 +73,9 @@ class SkinRegistry:
     # ------------------------------------------------------------------
 
     def list_all(self) -> list[SkinSummary]:
-        self.reload()  # 读时扫描：手动放置/外部变更即时可见，目录量小成本可忽略
+        self.reload()  # 读时扫描：手动放置/外部变更即时可见
+        with self._lock:
+            user_manifests = list(self._user_skins.values())
         builtin = [
             manifest_to_summary(
                 m,
@@ -82,7 +86,7 @@ class SkinRegistry:
         ]
         users = [
             manifest_to_summary(m, source="user", base_url=self.user_base_url(m.id))
-            for m in self._user_skins.values()
+            for m in user_manifests
         ]
         # 用户 id 与内置冲突时用户皮肤覆盖列表项（get 同口径），
         # 但内置模型文件仍在前端资产位，实践中 id 冲突属导入校验防区
@@ -92,7 +96,15 @@ class SkinRegistry:
         if skin_id in _BUILTIN_BY_ID:
             return _BUILTIN_BY_ID[skin_id]
         self.reload()
-        return self._user_skins.get(skin_id)
+        with self._lock:
+            return self._user_skins.get(skin_id)
+
+    def has_cached(self, skin_id: str) -> bool:
+        """无磁盘扫描的快速内存命中检查，供静态资源高频请求使用。"""
+        if skin_id in _BUILTIN_BY_ID:
+            return True
+        with self._lock:
+            return skin_id in self._user_skins
 
     def is_builtin(self, skin_id: str) -> bool:
         return skin_id in _BUILTIN_BY_ID
@@ -105,28 +117,33 @@ class SkinRegistry:
     # ------------------------------------------------------------------
 
     def add_user_skin(self, manifest: SkinManifest) -> None:
-        self._user_skins[manifest.id] = manifest
+        with self._lock:
+            self._user_skins[manifest.id] = manifest
 
     def delete(self, skin_id: str) -> bool:
         """删除用户皮肤；返回目录是否被移除。"""
         self.reload()
-        if self._user_skins.pop(skin_id, None) is None:
-            return False
+        with self._lock:
+            if self._user_skins.pop(skin_id, None) is None:
+                return False
         shutil.rmtree(get_skins_dir() / skin_id, ignore_errors=True)
         return True
 
     def reload(self) -> None:
-        self._user_skins.clear()
-        self._scan_user_skins()
+        """先扫描构建局部字典再原子替换，避免并发读遇到短暂空字典 404。"""
+        scanned = self._scan_user_skins()
+        with self._lock:
+            self._user_skins = scanned
 
     # ------------------------------------------------------------------
     # 内部
     # ------------------------------------------------------------------
 
-    def _scan_user_skins(self) -> None:
+    def _scan_user_skins(self) -> dict[str, SkinManifest]:
+        scanned: dict[str, SkinManifest] = {}
         skins_dir = get_skins_dir(create=False)
         if not skins_dir.exists():
-            return
+            return scanned
         for entry in sorted(skins_dir.iterdir()):
             manifest_path = entry / "skin.json"
             if not entry.is_dir() or not manifest_path.is_file():
@@ -142,4 +159,12 @@ class SkinRegistry:
             except (OSError, json.JSONDecodeError, ValidationError) as exc:
                 logger.warning("用户皮肤 %s 清单校验失败，跳过：%s", entry.name, exc)
                 continue
-            self._user_skins[manifest.id] = manifest
+            if manifest.id != entry.name:
+                logger.warning(
+                    "用户皮肤目录名 %s 与 skin.json id=%s 不一致，跳过以防寻址与删除错位",
+                    entry.name,
+                    manifest.id,
+                )
+                continue
+            scanned[manifest.id] = manifest
+        return scanned

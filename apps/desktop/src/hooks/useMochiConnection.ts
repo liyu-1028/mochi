@@ -94,7 +94,8 @@ export function useMochiConnection(url: string) {
 
   const sendText = useCallback((text: string): void => {
     const trimmed = text.trim();
-    if (!trimmed || useConversation.getState().status !== "connected") return;
+    const client = clientRef.current;
+    if (!trimmed || !client || useConversation.getState().status !== "connected") return;
     const bodyState = getBodyStateSnapshot();
     const data: ChatSendData = {
       runId: crypto.randomUUID(),
@@ -102,9 +103,13 @@ export function useMochiConnection(url: string) {
       text: trimmed,
       ...(bodyState ? { bodyState } : null),
     };
-    notifyUserChat(trimmed);
+    // 仅确认 WS 成功发包后再落 UI 与驱动本地生命运行时，避免断连时状态脱节
+    const sent = client.send(createCommand(COMMAND_TYPES.ChatSend, data));
+    if (!sent) return;
     useConversation.getState().addUserMessage(trimmed);
-    clientRef.current?.send(createCommand(COMMAND_TYPES.ChatSend, data));
+    notifyUserChat(trimmed, {
+      shippedOfflineSummary: Boolean(bodyState?.offlineSummary),
+    });
   }, []);
 
   const cancelRun = useCallback((runId: string): void => {

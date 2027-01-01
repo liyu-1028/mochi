@@ -6,8 +6,7 @@
 //! - 静默超过 `DRAG_IDLE_END_MS` 后自动发出 `ended: true` 事件，为落地缓冲提供确定结束信号。
 
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
@@ -36,18 +35,24 @@ struct MotionInner {
     ax: f64,
     ay: f64,
     active: bool,
+    worker_started: bool,
+}
+
+#[derive(Default)]
+struct MotionShared {
+    inner: Mutex<MotionInner>,
+    cv: Condvar,
 }
 
 #[derive(Default)]
 pub struct DragMotionTracker {
-    inner: Mutex<MotionInner>,
-    seq: AtomicU64,
+    shared: Arc<MotionShared>,
 }
 
 impl DragMotionTracker {
     /// 纯状态更新：注入时间点便于确定性单测；返回本次位移对应的速度/加速度负载。
     pub fn record_move_at(&self, x: i32, y: i32, now: Instant) -> Option<WindowMotionPayload> {
-        let mut st = self.inner.lock().ok()?;
+        let mut st = self.shared.inner.lock().ok()?;
         let Some((px, py)) = st.last_pos else {
             st.last_pos = Some((x, y));
             st.last_at = Some(now);
@@ -98,9 +103,7 @@ impl DragMotionTracker {
         })
     }
 
-    /// 结束当前拖拽周期并返回落地结束事件负载（若已结束则返回 None）。
-    pub fn finish_if_idle(&self) -> Option<WindowMotionPayload> {
-        let mut st = self.inner.lock().ok()?;
+    fn finish_locked(st: &mut MotionInner) -> Option<WindowMotionPayload> {
         if !st.active {
             return None;
         }
@@ -124,27 +127,76 @@ impl DragMotionTracker {
         })
     }
 
-    /// Tauri 窗口移动事件入口：发出实时速度/加速度，并安排静默超时结束判定。
+    /// 结束当前拖拽周期并返回落地结束事件负载（若已结束则返回 None；供单测直接验证）。
+    #[cfg(test)]
+    pub fn finish_if_idle(&self) -> Option<WindowMotionPayload> {
+        let mut st = self.shared.inner.lock().ok()?;
+        Self::finish_locked(&mut st)
+    }
+
+    fn ensure_worker(&self, app: &AppHandle) {
+        let should_spawn = {
+            let Ok(mut st) = self.shared.inner.lock() else {
+                return;
+            };
+            if st.worker_started {
+                false
+            } else {
+                st.worker_started = true;
+                true
+            }
+        };
+        if !should_spawn {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        let handle = app.clone();
+        // 单一常驻防抖线程：避免每次位移新建 OS 线程，并在同一互斥锁内原子判定静默收口（消除 TOCTOU）
+        let spawn_result = std::thread::Builder::new()
+            .name("mochi-drag-debounce".to_string())
+            .spawn(move || loop {
+                let done_payload = {
+                    let Ok(mut st) = shared.inner.lock() else {
+                        break;
+                    };
+                    while !st.active {
+                        match shared.cv.wait(st) {
+                            Ok(next) => st = next,
+                            Err(_) => return,
+                        }
+                    }
+                    let deadline = st.last_at.unwrap_or_else(Instant::now)
+                        + Duration::from_millis(DRAG_IDLE_END_MS);
+                    let now = Instant::now();
+                    if now < deadline {
+                        if shared.cv.wait_timeout(st, deadline - now).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    Self::finish_locked(&mut st)
+                };
+                if let Some(done) = done_payload {
+                    let _ = handle.emit(WINDOW_MOTION_EVENT, &done);
+                }
+            });
+        if spawn_result.is_err() {
+            if let Ok(mut st) = self.shared.inner.lock() {
+                st.worker_started = false;
+            }
+        }
+    }
+
+    /// Tauri 窗口移动事件入口：发出实时速度/加速度，并唤醒单一防抖线程做静默超时结束判定。
     pub fn on_window_moved(&self, app: &AppHandle, x: i32, y: i32) {
         let Some(payload) = self.record_move_at(x, y, Instant::now()) else {
             return;
         };
         let _ = app.emit(WINDOW_MOTION_EVENT, &payload);
-        let token = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let handle = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(DRAG_IDLE_END_MS));
-            let tracker = handle.state::<DragMotionTracker>();
-            if tracker.seq.load(Ordering::Relaxed) == token {
-                if let Some(done) = tracker.finish_if_idle() {
-                    let _ = handle.emit(WINDOW_MOTION_EVENT, &done);
-                }
-            }
-        });
+        self.ensure_worker(app);
+        self.shared.cv.notify_one();
     }
 }
-
-use tauri::Manager;
 
 #[cfg(test)]
 mod tests {

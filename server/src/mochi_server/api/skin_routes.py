@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import tempfile
 
@@ -40,7 +41,8 @@ def _skin_registry(request: Request) -> SkinRegistry:
 async def list_skins(request: Request) -> list[dict]:
     """Mochi 内置角色与用户导入的角色。"""
     registry = _skin_registry(request)
-    return [s.model_dump(by_alias=True, exclude_none=True) for s in registry.list_all()]
+    items = await asyncio.to_thread(registry.list_all)
+    return [s.model_dump(by_alias=True, exclude_none=True) for s in items]
 
 
 @router.post("/skins/import", status_code=201)
@@ -77,7 +79,9 @@ async def import_skin(
                     detail="不支持的文件格式（请导入包含 .model3.json 的 Live2D .zip 压缩包）",
                 )
             spool.seek(0)
-            manifest = import_zip_skin(spool, skin_id, skin_registry, filename=file.filename)
+            manifest = await asyncio.to_thread(
+                import_zip_skin, spool, skin_id, skin_registry, file.filename
+            )
     finally:
         await file.close()
     logger.info("导入皮肤：%s（%s）", manifest.id, manifest.resource_type)
@@ -92,7 +96,7 @@ async def delete_skin(skin_id: str, request: Request) -> None:
     skin_registry = _skin_registry(request)
     if skin_registry.is_builtin(skin_id):
         raise HTTPException(status_code=403, detail=f"内置皮肤 {skin_id} 不可删除")
-    if not skin_registry.delete(skin_id):
+    if not await asyncio.to_thread(skin_registry.delete, skin_id):
         raise HTTPException(status_code=404, detail=f"皮肤 {skin_id} 不存在")
 
     provider_registry = _registry(request)
@@ -108,9 +112,12 @@ async def delete_skin(skin_id: str, request: Request) -> None:
 
 @router.get("/user-skins/{skin_id}/{path:path}")
 async def get_user_skin_file(skin_id: str, path: str, request: Request) -> FileResponse:
-    """用户皮肤静态资源（CORS 继承应用级中间件）。路径穿越 → 404。"""
+    """用户皮肤静态资源（CORS 继承应用级中间件）。优先走内存缓存，路径穿越 → 404。"""
     registry = _skin_registry(request)
-    if registry.is_builtin(skin_id) or not registry.has(skin_id):
+    if registry.is_builtin(skin_id):
+        raise HTTPException(status_code=404, detail="资源不存在")
+    exists = registry.has_cached(skin_id) or await asyncio.to_thread(registry.has, skin_id)
+    if not exists:
         raise HTTPException(status_code=404, detail="资源不存在")
     base = get_skins_dir().resolve()
     skin_dir = (base / skin_id).resolve()

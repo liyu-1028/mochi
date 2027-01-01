@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readFileSync, statSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -25,13 +25,19 @@ function live2dLocalAssets(): Plugin {
   return {
     name: "mochi:live2d-local-assets",
     configResolved(config) {
-      outDir = config.build.outDir;
+      outDir = resolve(config.root, config.build.outDir);
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const url = req.url ?? "";
         if (!url.startsWith(LIVE2D_URL)) return next();
-        const rel = decodeURIComponent(url.slice(LIVE2D_URL.length).split("?")[0]);
+        let rel = "";
+        try {
+          rel = decodeURIComponent(url.slice(LIVE2D_URL.length).split("?")[0]);
+        } catch {
+          res.statusCode = 400;
+          return res.end("Malformed Live2D asset URL");
+        }
         const file = resolve(LIVE2D_LOCAL_DIR, rel);
         if (
           !file.startsWith(LIVE2D_LOCAL_DIR + sep) ||
@@ -41,8 +47,18 @@ function live2dLocalAssets(): Plugin {
           res.statusCode = 404;
           return res.end("Live2D local asset not found. Run pnpm assets:live2d.");
         }
-        res.setHeader("content-type", CONTENT_TYPES[extname(file)] ?? "application/octet-stream");
-        res.end(readFileSync(file));
+        // 解析符号链接真实路径，防止 public/live2d 内 symlink 越权读取外部文件
+        const realRoot = realpathSync(LIVE2D_LOCAL_DIR);
+        const realFile = realpathSync(file);
+        if (!realFile.startsWith(realRoot + sep)) {
+          res.statusCode = 403;
+          return res.end("Forbidden Live2D asset path");
+        }
+        res.setHeader(
+          "content-type",
+          CONTENT_TYPES[extname(realFile).toLowerCase()] ?? "application/octet-stream",
+        );
+        res.end(readFileSync(realFile));
       });
     },
     writeBundle() {

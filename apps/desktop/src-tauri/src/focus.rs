@@ -57,6 +57,16 @@ struct Counter {
     previous_win_tick: Option<(std::time::Instant, u32)>,
 }
 
+impl Counter {
+    /// 仅清空 `sample_focus` 的打字检测基线，不破坏 `sample_perception` 的 APM 基线。
+    fn clear_focus_typing(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.previous = None;
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 impl Counter {
     fn update(&mut self, now: std::time::Instant, count: u32) -> Option<bool> {
@@ -257,7 +267,7 @@ mod platform {
 
     pub(super) fn read(permissions: Permissions, counter: &mut Counter) -> Sample {
         let Some(marker) = MainThreadMarker::new() else {
-            *counter = Counter::default();
+            counter.clear_focus_typing();
             return Sample::default();
         };
         let bundle = NSWorkspace::sharedWorkspace()
@@ -272,14 +282,14 @@ mod platform {
             };
         }
         let Some(bundle) = bundle else {
-            *counter = Counter::default();
+            counter.clear_focus_typing();
             return Sample::default();
         };
         let typing = if permissions.typing {
             let count = unsafe { CGEventSourceCounterForEventType(0, 10) };
             counter.update(std::time::Instant::now(), count)
         } else {
-            *counter = Counter::default();
+            counter.clear_focus_typing();
             None
         };
         Sample {
@@ -444,14 +454,15 @@ mod platform {
         if handle.is_null() {
             return None;
         }
-        let mut buf = [0u16; 260];
+        let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
         unsafe { CloseHandle(handle) };
         if ok == 0 || len == 0 {
             return None;
         }
-        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        let slice = buf.get(..len as usize)?;
+        let full = String::from_utf16_lossy(slice);
         let base = full
             .rsplit(['\\', '/'])
             .next()
@@ -653,7 +664,7 @@ pub fn sample_focus(
         return Sample::default();
     };
     if !permissions.fullscreen && !permissions.typing && !permissions.meeting {
-        *counter = Counter::default();
+        counter.clear_focus_typing();
         return Sample::default();
     }
     platform::read(permissions, &mut counter)
@@ -673,4 +684,10 @@ fn counter_discards_baseline_after_revoke_gaps_and_resets() {
     assert_eq!(counter.update(later(5000), 123), None);
     counter = Counter::default();
     assert_eq!(counter.update(later(5500), 990), None);
+
+    // 验证 clear_focus_typing 不破坏 sample_perception 的 APM 基线
+    assert_eq!(counter.update_apm(start, 100), None);
+    counter.clear_focus_typing();
+    let apm = counter.update_apm(later(1000), 110);
+    assert!(apm.is_some_and(|v| (v - 600.0).abs() < 1.0));
 }

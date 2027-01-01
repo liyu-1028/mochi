@@ -197,6 +197,26 @@ export function evaluateCueDelta(actionId: string, u: number): Live2DCueDelta {
         eyeROpenMul: 1 - 0.5 * env,
         mouthFormAdd: 0.3 * env,
       };
+    case "doze":
+      return {
+        angleY: -10 * env,
+        angleZ: 6 * Math.sin(u * Math.PI) * env,
+        bodyY: -3 * env,
+        eyeLOpenMul: 1 - 0.78 * env,
+        eyeROpenMul: 1 - 0.78 * env,
+      };
+    case "spin": {
+      const twirl = Math.sin(u * Math.PI * 2) * env;
+      return {
+        angleX: 18 * twirl,
+        angleZ: 10 * twirl,
+        bodyX: 7 * twirl,
+        bodyZ: 6 * twirl,
+        eyeLSmileAdd: 0.6 * env,
+        eyeRSmileAdd: 0.6 * env,
+        mouthFormAdd: 0.45 * env,
+      };
+    }
     default:
       return {};
   }
@@ -211,6 +231,8 @@ export class Live2DCuePlayer {
 
   trigger(actionId: string): void {
     if (!actionId || actionId === "idle_neutral") return;
+    // 同一动作在播时忽略重复触发，避免包络归零导致姿态抽搐
+    if (this.active?.actionId === actionId) return;
     this.active = {
       actionId,
       elapsedSec: 0,
@@ -230,13 +252,25 @@ export class Live2DCuePlayer {
   }
 }
 
-/** 将 cue 叠加包络安全融合到目标 Live2D 参数中（保持合法范围且不覆盖嘴部实时口型）。 */
+export interface CueOverlayOptions {
+  /** 是否允许叠加腮红与眼部微符号（遵循用户“轻量神态视觉补偿”开关） */
+  visualEmotesEnabled?: boolean;
+}
+
+/** 将 cue 叠加包络安全融合到目标 Live2D 参数中（说话期仲裁嘴角幅度、不覆盖口型开合）。 */
 export function applyCueOverlayToParams(
   base: Live2DParamValues,
   delta: Live2DCueDelta | null,
+  options: CueOverlayOptions = {},
 ): Live2DParamValues {
   if (!delta) return base;
-  const mouthForm = clamp(base.ParamMouthForm + (delta.mouthFormAdd ?? 0), -1, 1);
+  const visualEmotesEnabled = options.visualEmotesEnabled ?? true;
+  const speaking = base.ParamMouthOpenY > 0.06;
+  const mouthFormAdd = delta.mouthFormAdd ?? 0;
+  // 与 live2dParamMapper 说话期口型仲裁一致：发声时衰减并限制嘴角幅度，防止嘴型穿帮
+  const mouthForm = speaking
+    ? clamp(base.ParamMouthForm + mouthFormAdd * 0.55, -0.55, 0.65)
+    : clamp(base.ParamMouthForm + mouthFormAdd, -1, 1);
   return {
     ...base,
     ParamAngleX: clamp(base.ParamAngleX + (delta.angleX ?? 0), -30, 30),
@@ -257,7 +291,11 @@ export function applyCueOverlayToParams(
     ParamMouthUp: clamp(Math.max(0, mouthForm), 0, 1),
     ParamMouthDown: clamp(Math.max(0, -mouthForm), 0, 1),
     ParamMouthAngry: clamp(base.ParamMouthAngry + (delta.mouthAngryAdd ?? 0), 0, 1),
-    ParamCheek: clamp(base.ParamCheek + (delta.cheekAdd ?? 0), 0, 1),
-    ParamEyeEffect: clamp(base.ParamEyeEffect + (delta.eyeEffectAdd ?? 0), 0, 1),
+    ParamCheek: visualEmotesEnabled
+      ? clamp(base.ParamCheek + (delta.cheekAdd ?? 0), 0, 1)
+      : base.ParamCheek,
+    ParamEyeEffect: visualEmotesEnabled
+      ? clamp(base.ParamEyeEffect + (delta.eyeEffectAdd ?? 0), 0, 1)
+      : base.ParamEyeEffect,
   };
 }

@@ -267,7 +267,11 @@ def _migrate_1_to_2(raw: dict[str, Any]) -> dict[str, Any]:
     """旧 provider（一项混合账号/协议/模型）拆为 connection + profile。"""
     migrated = deepcopy(raw)
     old_model = migrated.get("model", {})
+    if not isinstance(old_model, dict):
+        raise ConfigError(f"v1 配置 model 字段格式损坏：{type(old_model).__name__}")
     old_providers = old_model.get("providers", {})
+    if not isinstance(old_providers, dict):
+        raise ConfigError(f"v1 配置 model.providers 字段格式损坏：{type(old_providers).__name__}")
     connections: dict[str, Any] = {}
     profiles: dict[str, Any] = {}
     protocol_by_kind: dict[str, WireProtocol] = {
@@ -277,6 +281,8 @@ def _migrate_1_to_2(raw: dict[str, Any]) -> dict[str, Any]:
         "anthropic": "anthropic_messages",
     }
     for provider_id, provider in old_providers.items():
+        if not isinstance(provider, dict):
+            raise ConfigError(f"v1 配置 provider={provider_id!r} 格式损坏")
         kind = provider.get("kind", "openai_compatible")
         protocol = protocol_by_kind.get(kind, "openai_chat")
         base_url = provider.get("base_url")
@@ -321,7 +327,10 @@ def _migrate_2_to_3(raw: dict[str, Any]) -> dict[str, Any]:
     from .tts.voices import _LEGACY_VOICE_MAP, DEFAULT_VOICE_ID, VOICES
 
     migrated = deepcopy(raw)
-    voice = dict(migrated.get("voice") or {})
+    raw_voice = migrated.get("voice")
+    if raw_voice is not None and not isinstance(raw_voice, dict):
+        raise ConfigError(f"v2 配置 voice 字段格式损坏：{type(raw_voice).__name__}")
+    voice = dict(raw_voice or {})
     if voice:
         voice["tts_enabled"] = False
         # 旧 edge id 走映射；已是 CosyVoice 目录内 id 原样；其余未知值回默认
@@ -334,7 +343,9 @@ def _migrate_2_to_3(raw: dict[str, Any]) -> dict[str, Any]:
         voice.pop("engine", None)  # pydantic 忽略多余键，残留无害；顺手清掉
         # 悬空绑定静默清掉（引用可重建），避免整份配置被误判损坏重置为默认
         bound = voice.get("connection_id")
-        if bound and bound not in (migrated.get("model", {}).get("connections") or {}):
+        model_sec = migrated.get("model")
+        conns = model_sec.get("connections") if isinstance(model_sec, dict) else None
+        if bound and (not isinstance(conns, dict) or bound not in conns):
             voice.pop("connection_id", None)
         migrated["voice"] = voice
     return migrated
@@ -350,7 +361,7 @@ _MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
 def migrate(raw: dict[str, Any]) -> dict[str, Any]:
     """按迁移链把 raw 升级到当前 CONFIG_VERSION。"""
     version = raw.get("config_version", 1)
-    if not isinstance(version, int):
+    if isinstance(version, bool) or not isinstance(version, int):
         raise ConfigError(f"config_version 非法：{version!r}")
     if version > CONFIG_VERSION:
         raise ConfigError(f"配置来自更高版本（{version} > {CONFIG_VERSION}），拒绝降级读取")

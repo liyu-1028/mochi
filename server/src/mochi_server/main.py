@@ -204,7 +204,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     if registry is not None and active_skin and not app.state.skin_registry.has(active_skin):
         config = registry.config.model_copy(deep=True)
         config.character.active_skin = "mochi-live2d-hiyori"
-        save_config(app.state.config_path, config)
+        if not getattr(app.state, "config_injected", False):
+            try:
+                save_config(app.state.config_path, config)
+            except OSError as exc:
+                logger.warning("写回默认 Live2D 装扮失败，仅本次内存生效：%s", exc)
         registry.update_config(config)
         logger.info("不可用的装扮 %s 已切换为默认 Live2D 角色", active_skin)
     # 端口发现（M1-S0）：uvicorn 的端口经 MOCHI_SIDECAR_PORT 约定，就绪即写。
@@ -247,6 +251,7 @@ def create_app(
     # 后加 → 最外层：先于 CORS 记录每个请求（含预检 OPTIONS）的 Origin
     app.add_middleware(RequestLogMiddleware)
     app.state.agent = agent
+    app.state.config_injected = config is not None
     # 会话持久化（M1-S1）：全局共享一个 SessionStore，Agent 与 REST 路由同源
     app.state.store = SessionStore()
     app.state.config_path = get_config_path()
@@ -361,7 +366,23 @@ def create_app(
                     msg_type = None
 
                 if msg_type == "hello":
-                    hello = HelloData.model_validate(frame.get("data", {}))
+                    raw_hello = frame.get("data")
+                    try:
+                        hello = HelloData.model_validate(
+                            raw_hello if isinstance(raw_hello, dict) else {}
+                        )
+                    except ValidationError as exc:
+                        logger.warning("收到畸形 hello 帧：%s", exc)
+                        err = HelloErrorData(
+                            error=ErrorPayload(
+                                code=ErrorCode.VERSION_MISMATCH,
+                                message="无效的握手负载",
+                                retryable=False,
+                                hint="请检查客户端协议版本并重试",
+                            )
+                        )
+                        await ws.send_json(make_frame(EVENT_TYPES["hello_error"], err, _now_ms()))
+                        continue
                     if PROTOCOL_VERSION in hello.versions:
                         ack = HelloAckData(
                             version=PROTOCOL_VERSION,
@@ -384,7 +405,8 @@ def create_app(
                         return
 
                 elif msg_type == "ping":
-                    token = frame.get("data", {}).get("token")
+                    raw_ping = frame.get("data")
+                    token = raw_ping.get("token") if isinstance(raw_ping, dict) else None
                     await ws.send_json(
                         make_frame(EVENT_TYPES["pong"], PongData(token=token), _now_ms())
                     )

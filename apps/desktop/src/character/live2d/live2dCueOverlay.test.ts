@@ -57,6 +57,13 @@ describe("L3 双脑合一：Cue → Live2D 表情动作叠加与具身快照桥�
     const shy = applyCueOverlayToParams(base, player.step(0.7));
     expect(shy.ParamCheek).toBeGreaterThan(0.7);
 
+    // 关闭视觉补偿时不得叠加腮红与眼部微符号
+    const shyMuted = applyCueOverlayToParams(base, player.step(0.05), {
+      visualEmotesEnabled: false,
+    });
+    expect(shyMuted.ParamCheek).toBe(base.ParamCheek);
+    expect(shyMuted.ParamEyeEffect).toBe(base.ParamEyeEffect);
+
     // 播放完毕自动清空不残留
     expect(player.step(3.0)).toBeNull();
     expect(player.currentActionId).toBeNull();

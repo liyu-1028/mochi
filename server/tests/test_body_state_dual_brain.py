@@ -159,3 +159,23 @@ def test_websocket_rejects_untrusted_origin_cswsh() -> None:
         ):
             pass
         assert bad_host_exc.value.code == 1008
+
+        # 畸形 hello 与 data=null 的 ping 不得打断 WebSocket 连接循环
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "hello", "ts": 1, "data": "invalid"})
+            err_frame = ws.receive_json()
+            assert err_frame["type"] == "hello_error"
+            ws.send_json({"type": "ping", "ts": 2, "data": None})
+            pong_frame = ws.receive_json()
+            assert pong_frame["type"] == "pong"
+
+
+def test_config_migrate_rejects_corrupt_nested_types_with_config_error() -> None:
+    from mochi_server.config import ConfigError, migrate
+
+    with pytest.raises(ConfigError):
+        migrate({"config_version": True})
+    with pytest.raises(ConfigError):
+        migrate({"config_version": 1, "model": "not-a-dict"})
+    with pytest.raises(ConfigError):
+        migrate({"config_version": 2, "voice": ["broken"]})

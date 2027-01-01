@@ -79,9 +79,13 @@ export function LifeformSettings() {
   const [state, setState] = useState<SelfState>(() => createDefaultSelfState());
   const [loaded, setLoaded] = useState(false);
   const [caps, setCaps] = useState<PlatformPerceptionCaps>(DEFAULT_CAPS);
-  const [microAudioEnabled, setMicroAudioEnabled] = useState(true);
-  const [visualEmotesEnabled, setVisualEmotesEnabled] = useState(true);
   const [stagePrefs, setStagePrefs] = useState<StagePrefs>(() => loadStagePrefs());
+  const [microAudioEnabled, setMicroAudioEnabled] = useState(
+    () => loadStagePrefs().microAudioEnabled,
+  );
+  const [visualEmotesEnabled, setVisualEmotesEnabled] = useState(
+    () => loadStagePrefs().visualEmotesEnabled,
+  );
 
   useEffect(() => {
     let alive = true;
@@ -204,6 +208,7 @@ export function LifeformSettings() {
           onChange={(e) => {
             const v = e.target.checked;
             setMicroAudioEnabled(v);
+            setStagePrefs(saveStagePrefs({ microAudioEnabled: v }));
             broadcast({ microAudioEnabled: v });
           }}
         />
@@ -218,6 +223,7 @@ export function LifeformSettings() {
           onChange={(e) => {
             const v = e.target.checked;
             setVisualEmotesEnabled(v);
+            setStagePrefs(saveStagePrefs({ visualEmotesEnabled: v }));
             broadcast({ visualEmotesEnabled: v });
           }}
         />

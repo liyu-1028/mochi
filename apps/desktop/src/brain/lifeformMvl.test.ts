@@ -149,4 +149,42 @@ describe("S3 MVL embodied lifeform闭环与 7 天无头仿真", () => {
     expect(after.state.sessionCount).toBe(1);
     expect(after.state.relation.trust).toBeCloseTo(savedTrust, 6);
   });
+
+  it("treats Body tap as gentle wake (not cheek poke) and keeps soothe cleared even within 6s minDwell", async () => {
+    let clock = Date.UTC(2026, 11, 29, 17, 0, 0);
+    const store = createMemorySelfStateClient(() => clock);
+    const rt = new LifeformRuntime({ store, now: () => clock, random: () => 0.4 });
+    await rt.hydrate();
+
+    // 连续轻点身体 3 次唤起聊天，绝不触发 poked / 赌气 / 戳脸高光
+    const trustBefore = rt.currentState.relation.trust;
+    rt.onTouch("Body", false, clock);
+    rt.onTouch("Body", false, clock + 300);
+    rt.onTouch("Body", false, clock + 600);
+    expect(rt.snapshot().behavior).not.toBe("poked");
+    expect(rt.currentState.relation.trust).toBeGreaterThanOrEqual(trustBefore);
+    const bodySnap = rt.buildBodyStateSnapshot(clock + 700);
+    expect(bodySnap.refusing).toBe("none");
+    expect(bodySnap.recentEvents ?? []).not.toContain("刚被戳了一下脸颊");
+
+    // 连续戳脸触发赌气后，在 minDwellMs(6s) 内摸头哄好，2s 后不应反弹回 refuse_annoyed
+    clock += 2000;
+    rt.onTouch("Face", false, clock);
+    rt.onTouch("Face", false, clock + 300);
+    rt.onTouch("Face", true, clock + 600);
+    clock += 2000;
+    expect(
+      rt.stepDecision({ nowMs: clock, hour: 17, focused: false, idleMs: 0, cursorNovelty: false })
+        .refusing,
+    ).toBe("annoyed");
+
+    // 仅过 1 秒（远小于 6s minDwellMs）即摸头哄好
+    clock += 1000;
+    rt.onTouch("Head", false, clock);
+    clock += 2000;
+    expect(
+      rt.stepDecision({ nowMs: clock, hour: 17, focused: false, idleMs: 0, cursorNovelty: false })
+        .refusing,
+    ).toBe("none");
+  });
 });

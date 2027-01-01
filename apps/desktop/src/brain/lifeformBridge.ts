@@ -7,17 +7,30 @@
  */
 import type { BodyStateSnapshot } from "@mochi/protocol";
 
-type UserChatListener = (text: string) => void;
+export interface UserChatDeliveryMeta {
+  shippedOfflineSummary: boolean;
+}
+
+type UserChatListener = (text: string, meta: UserChatDeliveryMeta) => void;
 
 let latestSnapshot: BodyStateSnapshot | null = null;
 const userChatListeners = new Set<UserChatListener>();
 
 export function publishBodyStateSnapshot(snapshot: BodyStateSnapshot | null): void {
-  latestSnapshot = snapshot;
+  latestSnapshot = snapshot
+    ? {
+        ...snapshot,
+        ...(snapshot.recentEvents ? { recentEvents: [...snapshot.recentEvents] } : null),
+      }
+    : null;
 }
 
 export function getBodyStateSnapshot(): BodyStateSnapshot | undefined {
-  return latestSnapshot ? { ...latestSnapshot } : undefined;
+  if (!latestSnapshot) return undefined;
+  return {
+    ...latestSnapshot,
+    ...(latestSnapshot.recentEvents ? { recentEvents: [...latestSnapshot.recentEvents] } : null),
+  };
 }
 
 export function subscribeUserChat(listener: UserChatListener): () => void {
@@ -27,10 +40,13 @@ export function subscribeUserChat(listener: UserChatListener): () => void {
   };
 }
 
-export function notifyUserChat(text: string): void {
+export function notifyUserChat(
+  text: string,
+  meta: UserChatDeliveryMeta = { shippedOfflineSummary: false },
+): void {
   for (const fn of userChatListeners) {
     try {
-      fn(text);
+      fn(text, meta);
     } catch {
       // 隔离监听器异常，不影响消息发送
     }
