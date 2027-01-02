@@ -63,16 +63,61 @@ const zhCN: StringTable = {
   "settings.comingSoon": "敬请期待",
   "settings.language": "界面语言",
   "settings.powerSave": "省电模式",
-  "settings.powerSaveHint": "角色动画降至 15fps 并暂停待机装饰动作；对话功能不受影响",
+  "settings.powerSaveHint": "将角色动画降至 20fps 并暂停待机微动作，聊天对话不受影响",
+  "settings.groupBasics": "基础",
+  "settings.groupCompanion": "陪伴互动",
+  "settings.groupFocus": "专注免打扰",
+  "settings.groupData": "数据与诊断",
+  "settings.reunionGreeting": "重逢打招呼",
+  "settings.reunionGreetingHint": "合盖、关机或离开 15 分钟以上轻招呼，离开 8 小时以上完整重逢问候",
+  "settings.workCare": "久坐与高强度工作关怀",
+  "settings.workCareHint": "仅在连续忙碌后的自然停顿点轻声关心，高速打字、全屏或开会时绝不打扰",
+  "settings.lateNightCare": "深夜休息提醒",
+  "settings.lateNightCareHint": "23:00–04:00 持续活跃时，在自然停顿点轻声提醒早点休息",
+  "settings.focusSaveFailed": "专注设置保存失败，请检查本地服务",
+  "settings.groupTraits": "内在性格倾向",
+  "settings.resetTraits": "恢复默认",
+  "settings.traitLiveliness": "活泼度",
+  "settings.traitClinginess": "粘人度",
+  "settings.traitCuriosity": "好奇度",
+  "settings.traitEmotionality": "情绪强度",
+  "settings.groupExpression": "表达与回复",
+  "settings.visualEmotes": "神态视觉补偿",
+  "settings.visualEmotesHint": "为害羞、开心等情绪叠加脸红与微表情视觉效果",
+  "settings.groupVoicePlayback": "语音播报",
+  "settings.groupMicroAudio": "非语言微声",
+  "settings.microAudio": "轻量非语言微声",
+  "settings.microAudioHint": "翻书、轻哼、叹气等陪伴微声；专注或检测到外部音频播放时自动静音",
+  "settings.groupPerception": "本机感知授权",
+  "settings.platformUnsupported": "当前平台不可用",
+  "settings.permCursorMotion": "光标接近与互动轨迹",
+  "settings.permCursorMotionHint": "用于视线跟随与轻触、抚头等即时互动反应",
+  "settings.permSystemIdle": "系统空闲时长",
+  "settings.permSystemIdleHint": "仅读取无操作时长，用于离开重逢与打盹判定",
+  "settings.permWindowCategory": "前台应用类别",
+  "settings.permWindowCategoryHint": "仅归类为 IDE、浏览器或会议软件，绝不读取窗口标题",
+  "settings.permInputRate": "键鼠聚合活跃度",
+  "settings.permInputRateHint": "仅统计聚合操作频率，绝不记录按键内容或文本",
+  "settings.permAudioPlayback": "外部音频播放检测",
+  "settings.permAudioPlaybackHint": "检测系统是否正在播音，以便自动静音非语言微声",
+  "settings.groupPrivacySummary": "隐私与数据去向",
+  "settings.privacyLocalTitle": "本机采样与安全输入保护",
+  "settings.privacyLocalDesc":
+    "所有感知信号仅在本地计算；遇到密码管理器或系统安全输入时自动暂停采样，不上传任何原文或截屏。",
+  "settings.privacyKeysTitle": "密钥隔离存储",
+  "settings.privacyKeysDesc":
+    "模型与语音 API Key 保存在系统钥匙串中，不写入配置文件，导出设置也不会携带任何密钥。",
+  "settings.privacyDataTitle": "对话与记忆完全可控",
+  "settings.privacyDataDesc":
+    "聊天记录与长期记忆仅存放在本机数据库，可随时在「聊天回忆」与「记忆」面板查看、修改或清空。",
   "settings.naturalIdle": "自然待机",
   "autonomy.title": "自主陪伴",
   "autonomy.geometry": "避开前台窗口，允许站在窗口上沿",
   "autonomy.geometryHint":
     "需开启移动。仅在移动时读取前台应用的窗口位置和尺寸，不读取标题或屏幕内容。",
   "autonomy.fullscreen": "全屏时保持安静",
-  "autonomy.fullscreenHint": "读取系统全屏状态。允许移动时，Mochi 会在你的活动范围内靠边。",
-  "autonomy.windowsHint":
-    "识别系统报告的全屏游戏和演示模式。允许移动时，Mochi 会在你的活动范围内靠边。",
+  "autonomy.fullscreenHint": "检测到全屏应用或演示时保持安静，不主动打扰。",
+  "autonomy.windowsHint": "识别系统报告的全屏游戏与演示模式，期间保持安静不打扰。",
   "autonomy.typing": "快速输入时保持安静",
   "autonomy.typingHint": "只在本机比较按键总次数，不读取键值或输入内容。",
   "autonomy.meeting": "会议应用在前台时保持安静",
@@ -263,7 +308,8 @@ const zhCN: StringTable = {
 
   // 认知行为（2026-09-28：回复长度上限）
   "agent.maxReplyChars": "单次回复上限（字符）",
-  "agent.maxReplyCharsHint": "超限的回复会被截断并以「…」结尾，50–4000；下一回合生效。",
+  "agent.maxReplyCharsHint":
+    "控制单次回复长度（50–4000 字符），超出时按完整句子边界收口；下一回合生效。",
   "agent.maxReplyCharsInvalid": "请输入 50–4000 之间的整数",
 
   // 衣橱（Live2D 换肤/导入/删除）
@@ -391,6 +437,58 @@ const en: StringTable = {
   "settings.comingSoon": "Coming soon",
   "settings.language": "Language",
   "settings.powerSave": "Power saving",
+  "settings.groupBasics": "Basics",
+  "settings.groupCompanion": "Companion",
+  "settings.groupFocus": "Focus Mode",
+  "settings.groupData": "Data & Diagnostics",
+  "settings.reunionGreeting": "Reunion greeting",
+  "settings.reunionGreetingHint":
+    "Light greeting after 15+ min away or wake from sleep; full reunion after 8+ hours.",
+  "settings.workCare": "Work intensity care",
+  "settings.workCareHint":
+    "Checks in gently during natural pauses after intense work; quiet while typing, fullscreen, or in meetings.",
+  "settings.lateNightCare": "Late-night rest reminder",
+  "settings.lateNightCareHint": "Gentle reminder to rest when active between 23:00 and 04:00.",
+  "settings.focusSaveFailed": "Failed to save focus settings. Check the local service.",
+  "settings.groupTraits": "Behavioral Traits",
+  "settings.resetTraits": "Reset",
+  "settings.traitLiveliness": "Liveliness",
+  "settings.traitClinginess": "Clinginess",
+  "settings.traitCuriosity": "Curiosity",
+  "settings.traitEmotionality": "Emotionality",
+  "settings.groupExpression": "Expression & Replies",
+  "settings.visualEmotes": "Visual expression cues",
+  "settings.visualEmotesHint": "Adds subtle blush and expression overlays for shy or happy states.",
+  "settings.groupVoicePlayback": "Speech Playback",
+  "settings.groupMicroAudio": "Subtle Ambient Sounds",
+  "settings.microAudio": "Subtle non-verbal sounds",
+  "settings.microAudioHint":
+    "Soft page turns, hums, and sighs; muted automatically during focus or external audio playback.",
+  "settings.groupPerception": "Local Perception Permissions",
+  "settings.platformUnsupported": "Unavailable on this platform",
+  "settings.permCursorMotion": "Cursor proximity & interaction",
+  "settings.permCursorMotionHint": "Powers gaze following and gentle hover/petting reactions.",
+  "settings.permSystemIdle": "System idle duration",
+  "settings.permSystemIdleHint": "Reads idle duration only for away/reunion and dozing detection.",
+  "settings.permWindowCategory": "Foreground app category",
+  "settings.permWindowCategoryHint":
+    "Classifies active app category only (IDE, browser, meeting); never reads window titles.",
+  "settings.permInputRate": "Aggregate input rhythm",
+  "settings.permInputRateHint":
+    "Counts aggregate activity rate only; never logs keystrokes or text.",
+  "settings.permAudioPlayback": "External audio playback",
+  "settings.permAudioPlaybackHint":
+    "Detects active audio playback so subtle companion sounds stay quiet.",
+  "settings.groupPrivacySummary": "Privacy & Storage",
+  "settings.privacyLocalTitle": "Local-only sampling",
+  "settings.privacyLocalDesc":
+    "All perception stays on-device. Sampling pauses automatically in password managers and secure input fields.",
+  "settings.privacyKeysTitle": "Isolated API keys",
+  "settings.privacyKeysDesc":
+    "Model and voice API keys live in the OS keychain, never in config files or exported backups.",
+  "settings.privacyDataTitle": "Local chats & memories",
+  "settings.privacyDataDesc":
+    "Chat history and long-term memories stay in local SQLite and can be edited or cleared anytime.",
   "settings.naturalIdle": "Natural idle",
   "autonomy.title": "Autonomous companion",
   "autonomy.geometry": "Avoid the front window and stand on its top edge",
@@ -398,9 +496,8 @@ const en: StringTable = {
     "Requires movement. Only window position and size are used during movement. No titles or screen contents.",
   "autonomy.fullscreen": "Stay quiet in full screen",
   "autonomy.fullscreenHint":
-    "Checks system full screen mode. With movement enabled, Mochi moves to the edge of your region.",
-  "autonomy.windowsHint":
-    "Detects full screen games and presentations reported by Windows. With movement enabled, Mochi moves to the edge of your region.",
+    "Stay quiet and pause proactive messages during full screen apps or presentations.",
+  "autonomy.windowsHint": "Detects Windows full screen games and presentations and stays quiet.",
   "autonomy.typing": "Stay quiet while I type quickly",
   "autonomy.typingHint": "Compares total key counts locally. No key values or text are read.",
   "autonomy.meeting": "Stay quiet in meeting apps",
@@ -429,7 +526,7 @@ const en: StringTable = {
   "settings.naturalIdleHint":
     "Subtle breathing, weight shifts and eye movements when idle. Paused in power saving mode.",
   "settings.powerSaveHint":
-    "Caps character animation at 15fps and pauses idle motion; chat is unaffected",
+    "Caps character animation at 20fps and pauses idle motion; chat is unaffected",
   "settings.exportDiagnostics": "Export diagnostics",
   "settings.exportSettings": "Export settings",
   "settings.importSettings": "Import settings",
@@ -601,7 +698,7 @@ const en: StringTable = {
   // Agent behavior (2026-09-28: reply length cap)
   "agent.maxReplyChars": "Max reply length (chars)",
   "agent.maxReplyCharsHint":
-    "Longer replies get truncated with an ellipsis, 50–4000; applies from the next turn.",
+    "Target cap per reply (50–4000 chars), cleanly finished at sentence boundaries; applies next turn.",
   "agent.maxReplyCharsInvalid": "Enter an integer between 50 and 4000",
 
   // Wardrobe (Live2D switch/import/delete)

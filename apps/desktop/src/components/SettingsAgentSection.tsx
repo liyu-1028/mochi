@@ -60,29 +60,31 @@ export function SettingsAgentSection() {
   if (!agent) return null;
 
   return (
-    <div className="settings__agent">
-      <label className="settings__field">
-        <span>{t("agent.maxReplyChars")}</span>
-        <input
-          type="number"
-          min={50}
-          max={4000}
-          step={50}
-          value={draft}
-          aria-invalid={invalid}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            setInvalid(false);
-          }}
-          onBlur={() => void commit()}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void commit();
-          }}
-        />
-      </label>
-      <p className={`settings__hint${invalid ? " settings__hint--error" : ""}`}>
-        {invalid ? t("agent.maxReplyCharsInvalid") : t("agent.maxReplyCharsHint")}
-      </p>
-    </div>
+    <label className="s-row s-row--number">
+      <span className="s-row__copy">
+        <span className="s-row__label">{t("agent.maxReplyChars")}</span>
+        <span className={`s-row__hint${invalid ? " s-row__hint--error" : ""}`}>
+          {invalid ? t("agent.maxReplyCharsInvalid") : t("agent.maxReplyCharsHint")}
+        </span>
+      </span>
+      <input
+        type="number"
+        className="s-number"
+        min={50}
+        max={4000}
+        step={50}
+        value={draft}
+        aria-label={t("agent.maxReplyChars")}
+        aria-invalid={invalid}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setInvalid(false);
+        }}
+        onBlur={() => void commit()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void commit();
+        }}
+      />
+    </label>
   );
 }

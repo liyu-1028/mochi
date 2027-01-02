@@ -4,8 +4,8 @@
   font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --mochi-pink: #ffdae0;
   --mochi-pink-deep: #ffb7c5;
-  --ink: #4a3f44;
-  --card-bg: rgba(255, 250, 247, 0.96);
+  --ink: #2f262a;
+  --card-bg: #fffcfb;
   --user-bubble: #ffd1dc;
 }
 
@@ -1116,14 +1116,15 @@ body {
   color: #c0392b;
 }
 
-/* ---- 面板独立窗口（PanelShell，透明无边框卡片）----
-   面板不再以遮罩挤在角色窗口内，而是 560×640 独立窗口屏幕居中。
-   窗口背景透明，卡片靠 .settings 的圆角 + 阴影成形；外层留白给阴影渲染空间。 */
+/* ---- 面板独立窗口（PanelShell，实底全铺 + 系统原生阴影）----
+   面板以 660×640 独立实底窗口屏幕居中，不再使用透明外圈与伪阴影留白，
+   彻底避免四周出现透明边框或底层桌面窗口内容透出。 */
 .panel-shell {
   width: 100vw;
   height: 100vh;
-  padding: 14px;
+  padding: 0;
   display: flex;
+  background: var(--card-bg);
 }
 
 /* 覆写 settings.css 的模态遮罩：独立窗口里它就是视口本身，不需定位/暗化背景 */
@@ -1133,14 +1134,17 @@ body {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  background: transparent;
+  background: var(--card-bg);
 }
 
-/* 卡片铺满窗口可视区（保留原有圆角/阴影/滚动） */
+/* 卡片铺满整窗：无外圈圆角与冗余阴影，保留 1px 细腻内框线防白底撞色 */
 .panel-shell .settings {
   width: 100%;
   height: 100%;
   max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+  border: 1px solid #ece2e5;
 }
 
 /* 主动提问快速操作条（M-D，§8.6）：跟在最新气泡下方；过期/回传/用户发

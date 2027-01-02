@@ -259,7 +259,7 @@ export function ProviderForm({ presets, profiles, initial, onSaved, onCancel }: 
       ) : null}
 
       {error ? <p className="settings__error">{error}</p> : null}
-      <p className="settings__hint">{t("providerForm.testAndSaveHint")}</p>
+      <p className="s-note">{t("providerForm.testAndSaveHint")}</p>
       <div className="settings__actions">
         <button type="button" className="btn btn--ghost" onClick={onCancel} disabled={busy}>
           {t("common.cancel")}

@@ -9,7 +9,7 @@ export function AppVersion() {
     <footer className="settings__version" aria-label={t("settings.appVersion")}>
       <div className="settings__version-details">
         <strong>Mochi {currentVersion ? `v${currentVersion}` : ""}</strong>
-        <small className="settings__hint" role="status">
+        <span className="settings__version-status" role="status">
           {status === "checking"
             ? t("settings.checkingUpdate")
             : status === "error"
@@ -19,7 +19,7 @@ export function AppVersion() {
                 : status === "current"
                   ? t("settings.upToDate")
                   : t("settings.appVersion")}
-        </small>
+        </span>
       </div>
       {release ? (
         <button
@@ -29,11 +29,11 @@ export function AppVersion() {
           aria-label={t("settings.openUpdate", { version: release.version })}
           onClick={() => void openExternal(release.url)}
         >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path
               d="M12 16V4m-5 5 5-5 5 5M5 16v4h14v-4"
               stroke="currentColor"
-              strokeWidth="1.8"
+              strokeWidth="2"
               strokeLinecap="round"
               strokeLinejoin="round"
             />

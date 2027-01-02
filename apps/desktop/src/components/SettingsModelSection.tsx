@@ -91,8 +91,8 @@ export function SettingsModelSection() {
   }
 
   return (
-    <>
-      <p className="settings__hint">{t("settings.modelSetupHint")}</p>
+    <div className="s-stack">
+      <p className="s-lead">{t("settings.modelSetupHint")}</p>
       {feedback ? <p className="settings__feedback">{feedback}</p> : null}
 
       <ul className="settings__list">
@@ -101,16 +101,19 @@ export function SettingsModelSection() {
             <strong>{t("settings.trialMode")}</strong>
             <span className="settings__item-sub">{t("settings.trialDesc")}</span>
           </div>
-          {defaultId === TRIAL_PROFILE_ID ? (
-            <span className="settings__tag">{t("settings.inUse")}</span>
-          ) : (
-            <button
-              className="btn btn--ghost"
-              onClick={() => void handleSetDefault(TRIAL_PROFILE_ID)}
-            >
-              {t("settings.setDefault")}
-            </button>
-          )}
+          <div className="settings__item-actions">
+            {defaultId === TRIAL_PROFILE_ID ? (
+              <span className="settings__tag">{t("settings.inUse")}</span>
+            ) : (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => void handleSetDefault(TRIAL_PROFILE_ID)}
+              >
+                {t("settings.setDefault")}
+              </button>
+            )}
+          </div>
         </li>
 
         {profiles.map((profile) => {
@@ -118,7 +121,12 @@ export function SettingsModelSection() {
           return (
             <li key={profile.id} className="settings__item">
               <div className="settings__item-main">
-                <strong>{profile.displayName}</strong>
+                <div className="settings__item-title">
+                  <strong>{profile.displayName}</strong>
+                  {profile.isDefault ? (
+                    <span className="settings__tag">{t("settings.inUse")}</span>
+                  ) : null}
+                </div>
                 <span className="settings__item-sub">
                   {preset?.displayName ?? profile.presetId} · {profile.model}
                   {profile.maskedKey ? ` · Key ${profile.maskedKey}` : ""}
@@ -129,7 +137,8 @@ export function SettingsModelSection() {
               </div>
               <div className="settings__item-actions">
                 <button
-                  className="btn btn--ghost"
+                  type="button"
+                  className="btn btn--ghost btn--sm"
                   disabled={showForm || busyId === profile.id}
                   onClick={() => {
                     setEditing(profile);
@@ -140,24 +149,25 @@ export function SettingsModelSection() {
                   {t("common.edit")}
                 </button>
                 <button
-                  className="btn btn--ghost"
+                  type="button"
+                  className="btn btn--ghost btn--sm"
                   disabled={busyId === profile.id}
                   onClick={() => void handleTest(profile.id)}
                 >
                   {busyId === profile.id ? t("settings.testing") : t("settings.test")}
                 </button>
-                {profile.isDefault ? (
-                  <span className="settings__tag">{t("settings.inUse")}</span>
-                ) : (
+                {!profile.isDefault ? (
                   <button
-                    className="btn btn--ghost"
+                    type="button"
+                    className="btn btn--ghost btn--sm"
                     onClick={() => void handleSetDefault(profile.id)}
                   >
                     {t("settings.setDefault")}
                   </button>
-                )}
+                ) : null}
                 <button
-                  className="btn btn--ghost settings__danger"
+                  type="button"
+                  className="btn btn--ghost btn--sm settings__danger"
                   onClick={() => void handleDelete(profile)}
                 >
                   {t("common.delete")}
@@ -178,18 +188,21 @@ export function SettingsModelSection() {
           onCancel={closeForm}
         />
       ) : (
-        <button
-          className="btn"
-          disabled={presets.length === 0}
-          onClick={() => {
-            setEditing(null);
-            setShowForm(true);
-            setFeedback(null);
-          }}
-        >
-          {t("settings.addProvider")}
-        </button>
+        <div>
+          <button
+            type="button"
+            className="btn"
+            disabled={presets.length === 0}
+            onClick={() => {
+              setEditing(null);
+              setShowForm(true);
+              setFeedback(null);
+            }}
+          >
+            {t("settings.addProvider")}
+          </button>
+        </div>
       )}
-    </>
+    </div>
   );
 }

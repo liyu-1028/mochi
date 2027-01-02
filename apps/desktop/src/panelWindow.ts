@@ -30,8 +30,8 @@ export const EVENT_SESSION_CHANGED = "mochi:session-changed";
 /** M1-S1：衣橱面板换肤 → 主窗口重建角色舞台（3.3 热切换）。 */
 export const EVENT_SKIN_CHANGED = "mochi:skin-changed";
 
-/** 面板窗口尺寸（与主窗口 320×400 区分开，给 provider 行三按钮 + 表单足够空间）。 */
-const PANEL_WIDTH = 560;
+/** 面板窗口尺寸：左侧导航 + 右侧表单/卡片舒展布局，各功能面板共用。 */
+const PANEL_WIDTH = 660;
 const PANEL_HEIGHT = 640;
 
 /** 创建中守卫：StrictMode 双调用/快速连续点击时串行化，避免并发重复建窗。 */
@@ -76,10 +76,12 @@ async function open(id: PanelId): Promise<void> {
     // 功能面板使用普通窗口层级，切换应用后随系统窗口顺序退到后面。
     alwaysOnTop: false,
     focus: true,
-    // 无边框卡片风：透明 + CSS 圆角/阴影，头部拖拽区见各面板 settings__header
-    transparent: true,
+    // 实底无边框窗口 + 系统原生阴影：彻底消除透明外圈留白与底层内容透出，
+    // 顶部仍由各面板的 data-tauri-drag-region 承载拖拽，跨 macOS / Windows 一致。
+    transparent: false,
     decorations: false,
-    shadow: false,
+    shadow: true,
+    backgroundColor: "#fffcfb",
   });
   // 等创建落定再返回：后续 getByLabel 才能可靠判重（构造器异步注册窗口）
   await new Promise<void>((resolve) => {

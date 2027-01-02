@@ -70,7 +70,7 @@ import { useConversation } from "../store/conversation";
 import { useTTSState } from "../hooks/useTTS";
 import { useSettings } from "../store/settings";
 import { CharacterBadge } from "./CharacterBadge";
-import { EVENT_LIFEFORM_PREFS_CHANGED, type LifeformPrefsPatch } from "./LifeformSettings";
+import { EVENT_LIFEFORM_PREFS_CHANGED, type LifeformPrefsPatch } from "../hooks/useLifeformPrefs";
 
 export interface Live2DStageProps {
   /** Live2D `.model3.json` 入口 URL（支持内置 `/live2d/...` 与用户导入 `/user-skins/...`） */

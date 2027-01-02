@@ -1,15 +1,19 @@
 /**
- * SettingsVoiceSection —— 设置「语音」tab（ADR-0007-R1 云端引擎）。
+ * SettingsVoiceSection —— 设置「语音」tab（云端语音播报 + 非语言微声）。
  *
- * 顶部引擎状态区：未配置引导录入/复用百炼连接（真实合成探测）；
- * 已配置展示脱敏 Key 与测试/解绑。设置项事实源在 sidecar [voice]。
+ * - 语音引擎：百炼连接状态 / 录入或复用连接 / 测试 / 解绑；
+ * - 语音播报：输出开关、静音、音色、音量、语速、试听；
+ * - 非语言微声：翻书、轻哼、叹气等陪伴微声开关。
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { configApi, type VoiceConnectionStatus, type VoiceSettings } from "../api/configClient";
 import { ttsApi, type TtsVoiceOption } from "../api/ttsClient";
+import { loadStagePrefs, saveStagePrefs } from "../character/stagePrefs";
+import { broadcastLifeformPrefs } from "../hooks/useLifeformPrefs";
 import { speakText } from "../hooks/useTTS";
 import { useI18n } from "../i18n";
 import { notifyVoiceChanged, voiceEvents } from "../store/voiceEvents";
+import { SettingsGroup, SettingsSliderRow, SettingsToggleRow } from "./SettingsControls";
 
 /** setup 请求参数：复用连接优先，其次新 Key；两者皆空返回 null（按钮禁用兜底）。 */
 export function buildSetupInput(
@@ -56,6 +60,9 @@ export function SettingsVoiceSection() {
   const [reuseId, setReuseId] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [microAudioEnabled, setMicroAudioEnabled] = useState(
+    () => loadStagePrefs().microAudioEnabled,
+  );
 
   const reload = () => {
     configApi
@@ -80,7 +87,7 @@ export function SettingsVoiceSection() {
   async function update(patch: Partial<VoiceSettings>) {
     if (!voice) return;
     const next = { ...voice, ...patch };
-    setVoice(next); // 乐观更新，失败回拉
+    setVoice(next);
     try {
       const saved = await configApi.putVoice(patch);
       setVoice(saved);
@@ -131,28 +138,41 @@ export function SettingsVoiceSection() {
     }
   }
 
+  const handleMicroAudio = (checked: boolean) => {
+    setMicroAudioEnabled(checked);
+    saveStagePrefs({ microAudioEnabled: checked });
+    broadcastLifeformPrefs({ microAudioEnabled: checked });
+  };
+
   if (!voice) return null;
 
   return (
-    <div className="settings__voice">
-      <section className="settings__field" aria-label={t("voice.engine")}>
-        <span>{t("voice.engine")}</span>
+    <div className="s-stack">
+      <SettingsGroup title={t("voice.engine")}>
         {status?.configured ? (
-          <div className="settings__item">
-            <strong>百炼 · {status.displayName}</strong>
-            <span className="settings__item-sub">
-              {status.maskedKey ? `Key ${status.maskedKey}` : ""}
-            </span>
+          <div className="s-row s-row--engine">
+            <div className="s-row__copy">
+              <span className="s-row__label">
+                {status.displayName?.startsWith("百炼")
+                  ? status.displayName
+                  : `百炼${status.displayName ? ` · ${status.displayName}` : ""}`}
+              </span>
+              {status.maskedKey ? (
+                <span className="s-row__hint">Key {status.maskedKey}</span>
+              ) : null}
+            </div>
             <div className="settings__item-actions">
               <button
-                className="btn btn--ghost"
+                type="button"
+                className="btn btn--ghost btn--sm"
                 disabled={busy}
                 onClick={() => void testConnection()}
               >
                 {t("voice.testConnection")}
               </button>
               <button
-                className="btn btn--ghost"
+                type="button"
+                className="btn btn--ghost btn--sm settings__danger"
                 onClick={() => {
                   void update({ connectionId: null, ttsEnabled: false });
                   reload();
@@ -163,8 +183,8 @@ export function SettingsVoiceSection() {
             </div>
           </div>
         ) : (
-          <div className="settings__item">
-            <small className="settings__hint">{t("voice.unconfiguredHint")}</small>
+          <div className="s-row s-row--stack">
+            <p className="s-note">{t("voice.unconfiguredHint")}</p>
             <label className="settings__field">
               <span>{t("voice.apiKeyLabel")}</span>
               <input
@@ -192,89 +212,102 @@ export function SettingsVoiceSection() {
                 </select>
               </label>
             ) : null}
-            <button
-              className="btn"
-              disabled={busy || (!reuseId && !apiKey)}
-              onClick={() => void setupConnection()}
-            >
-              {busy ? t("voice.setupTesting") : t("voice.setupButton")}
-            </button>
+            <div className="settings__actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={busy || (!reuseId && !apiKey)}
+                onClick={() => void setupConnection()}
+              >
+                {busy ? t("voice.setupTesting") : t("voice.setupButton")}
+              </button>
+            </div>
           </div>
         )}
         {feedback ? (
-          <small className="settings__hint" role={feedback.ok ? "status" : "alert"}>
-            {feedback.text}
-          </small>
+          <div className="s-row">
+            <p
+              className={feedback.ok ? "settings__feedback" : "settings__error"}
+              role={feedback.ok ? "status" : "alert"}
+            >
+              {feedback.text}
+            </p>
+          </div>
         ) : null}
-      </section>
+      </SettingsGroup>
 
-      <label className="settings__field">
-        <span>{t("voice.enabled")}</span>
-        <input
-          type="checkbox"
+      <SettingsGroup title={t("settings.groupVoicePlayback")}>
+        <SettingsToggleRow
+          label={t("voice.enabled")}
           checked={voice.ttsEnabled}
-          onChange={(e) => void update({ ttsEnabled: e.target.checked })}
+          onChange={(checked) => void update({ ttsEnabled: checked })}
         />
-      </label>
-      <label className="settings__field">
-        <span>{t("voice.muted")}</span>
-        <input
-          type="checkbox"
+        <SettingsToggleRow
+          label={t("voice.muted")}
           checked={voice.muted}
-          onChange={(e) => void update({ muted: e.target.checked })}
+          onChange={(checked) => void update({ muted: checked })}
         />
-      </label>
-      <label className="settings__field">
-        <span>{t("voice.voice")}</span>
-        <select
-          value={voice.voiceId}
-          onChange={(e) => void update({ voiceId: e.target.value })}
-          aria-label={t("voice.voice")}
-        >
-          {renderVoiceOptions(
-            voices.length > 0
-              ? voices
-              : [{ id: voice.voiceId, name: voice.voiceId, lang: "", gender: "" }],
-            t,
-          )}
-        </select>
-      </label>
-      <label className="settings__field">
-        <span>{t("voice.volume")}</span>
-        <input
-          type="range"
+        <label className="s-row s-row--select">
+          <span className="s-row__copy">
+            <span className="s-row__label">{t("voice.voice")}</span>
+          </span>
+          <select
+            className="s-select"
+            value={voice.voiceId}
+            onChange={(e) => void update({ voiceId: e.target.value })}
+            aria-label={t("voice.voice")}
+          >
+            {renderVoiceOptions(
+              voices.length > 0
+                ? voices
+                : [{ id: voice.voiceId, name: voice.voiceId, lang: "", gender: "" }],
+              t,
+            )}
+          </select>
+        </label>
+        <SettingsSliderRow
+          label={t("voice.volume")}
+          valueText={`${Math.round(voice.volume * 100)}%`}
           min={0}
           max={1}
           step={0.05}
           value={voice.volume}
-          onChange={(e) => void update({ volume: Number(e.target.value) })}
-          aria-label={t("voice.volume")}
+          onChange={(v) => void update({ volume: v })}
         />
-      </label>
-      <label className="settings__field">
-        <span>{t("voice.rate")}</span>
-        <input
-          type="range"
+        <SettingsSliderRow
+          label={t("voice.rate")}
+          valueText={`${voice.rate.toFixed(1)}×`}
           min={0.5}
           max={2}
           step={0.1}
           value={voice.rate}
-          onChange={(e) => void update({ rate: Number(e.target.value) })}
-          aria-label={t("voice.rate")}
+          onChange={(v) => void update({ rate: v })}
         />
-      </label>
-      <div className="settings__field">
-        <button
-          className="btn btn--ghost"
-          onClick={() =>
-            void speakText(t("voice.testText"), { voiceId: voice.voiceId, rate: voice.rate })
-          }
-        >
-          {t("voice.test")}
-        </button>
-      </div>
-      <p className="settings__hint">{t("voice.asrHint")}</p>
-      <p className="settings__hint">{t("voice.hint")}</p>
+        <div className="s-row s-row--actions">
+          <div className="s-btn-row">
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() =>
+                void speakText(t("voice.testText"), { voiceId: voice.voiceId, rate: voice.rate })
+              }
+            >
+              {t("voice.test")}
+            </button>
+          </div>
+          <p className="s-note">{t("voice.asrHint")}</p>
+          <p className="s-note">{t("voice.hint")}</p>
+        </div>
+      </SettingsGroup>
+
+      <SettingsGroup title={t("settings.groupMicroAudio")}>
+        <SettingsToggleRow
+          label={t("settings.microAudio")}
+          hint={t("settings.microAudioHint")}
+          checked={microAudioEnabled}
+          onChange={handleMicroAudio}
+        />
+      </SettingsGroup>
     </div>
   );
 }
