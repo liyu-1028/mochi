@@ -19,12 +19,15 @@ dependencies = [
     "aiosqlite>=0.20",
     "python-multipart>=0.0.9",  # FastAPI UploadFile（M1-S1 皮肤导入）
     # M1-S4 Agent 编排层（选型理由见 docs/internal/adr/0008-agent-orchestration.md）
-    "langgraph>=0.2",                    # ReAct 图编排 + interrupt() 人审（D1/D3）
-    "langgraph-checkpoint-sqlite>=2.0",  # checkpoint 落现有 SQLite（D4）
-    "langchain-core>=0.3",               # 模型抽象 + tool-call 跨家归一（D2）
+    "langgraph>=0.2",                    # ReAct 图编排 + interrupt() 人审（迁移过渡期保留，A4 卸载）
+    "langgraph-checkpoint-sqlite>=2.0",  # checkpoint 落现有 SQLite（A4 卸载）
+    "langchain-core>=0.3",               # 模型抽象（A4 卸载）
     "langchain-anthropic>=0.3",
     "langchain-openai>=0.3",
     "langchain-ollama>=0.3",
+    # Agno 开源认知底座（方案 1 迁移：替换 LangGraph / 手写记忆与上下文）
+    "agno>=3.3,<3.4",
+    "sqlalchemy[asyncio]>=2.0,<3.0",
     "websockets>=13",
 ]
 

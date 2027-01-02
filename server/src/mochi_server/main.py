@@ -26,7 +26,6 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import __version__
 from .agent import RunManager
-from .agent.llm_agent import LLMAgentService
 from .agent.ollama_probe import probe_ollama
 from .agent.registry import AgentFactory
 from .agent.service import AgentService
@@ -486,22 +485,18 @@ def create_app(
                     try:
                         payload = ToolConfirmData.model_validate(frame["data"])
                         agent = agent_source() if callable(agent_source) else agent_source
-                        if isinstance(agent, LLMAgentService):
-                            accepted = await agent.confirm(
+                        accepted = await agent.confirm(
+                            payload.run_id,
+                            payload.tool_call_id,
+                            payload.decision,
+                            remember=payload.remember,
+                        )
+                        if not accepted:
+                            logger.warning(
+                                "确认不匹配等待中的调用或当前 Agent 不支持确认（%s），忽略：run=%s tc=%s",
+                                type(agent).__name__,
                                 payload.run_id,
                                 payload.tool_call_id,
-                                payload.decision,
-                                remember=payload.remember,
-                            )
-                            if not accepted:
-                                logger.warning(
-                                    "确认不匹配等待中的调用，忽略：run=%s tc=%s",
-                                    payload.run_id,
-                                    payload.tool_call_id,
-                                )
-                        else:
-                            logger.warning(
-                                "当前 Agent 不支持工具确认（%s），忽略", type(agent).__name__
                             )
                     except ValidationError:
                         logger.warning("命令负载校验失败：%s %s", msg_type, frame.get("data"))

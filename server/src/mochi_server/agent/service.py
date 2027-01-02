@@ -52,5 +52,16 @@ class AgentService(ABC):
 
         RunManager 在 run.finished 之后、任务结束之前 await 本钩子并转发
         结果（带超时兑底）：晚到的情绪不阻塞回合收口，也不被丢弃。
-        默认空；仅 LLMAgentService 实现。ctx 含本轮回复文本（见实现）。"""
+        默认空；由真实 LLM Agent 实现。ctx 含本轮回复文本（见实现）。"""
         return []
+
+    async def confirm(
+        self,
+        run_id: str,
+        tool_call_id: str,
+        decision: str,
+        *,
+        remember: bool = False,
+    ) -> bool:
+        """处理客户端发来的危险工具确认裁决（默认不支持，返回 False）。"""
+        return False
