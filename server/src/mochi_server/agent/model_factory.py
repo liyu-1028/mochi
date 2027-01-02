@@ -5,7 +5,7 @@
   - ``anthropic_messages`` → ``Claude``（通过 ``client_params`` 透传 ``base_url`` 与 ``max_retries=0``）
   - ``openai_responses`` → ``OpenAIResponses``
   - ``openai_chat``（官方 OpenAI）→ ``OpenAIChat``
-  - ``openai_chat``（Ollama / 百炼 / DeepSeek / 智谱 / MiniMax / custom）→ ``OpenAILike``
+  - ``openai_chat``（DeepSeek / MiniMax / 百炼 / 智谱 / custom）→ ``OpenAILike``
     （第三方 OpenAI 兼容端点统一使用标准 ``system`` 角色，避免 ``OpenAIChat`` 默认发 ``developer`` 角色触发 400）
 - 统一将 OpenAI/Anthropic SDK 异常与 Agno ``ModelProviderError`` 家族翻译为可读 ``AgentError``；
 - 提供 ``ping_model``（设置页连通性测试）与 ``complete_text``（情绪后置分类等轻量单发调用）。
@@ -33,21 +33,14 @@ from agno.models.message import Message
 from agno.models.openai import OpenAIChat, OpenAIResponses
 from agno.models.openai.like import OpenAILike
 
-from ..config import OLLAMA_DEFAULT_BASE_URL, ResolvedModelTarget
+from ..config import ResolvedModelTarget
 from ..events import ErrorCode, ErrorPayload
 from .errors import AgentError
 
 logger = logging.getLogger(__name__)
 
-OLLAMA_API_KEY_PLACEHOLDER = "ollama"
-_OLLAMA_V1_SUFFIX = "/v1"
 _REQUEST_TIMEOUT_SECONDS = 60.0
 _DEFAULT_ANTHROPIC_MAX_TOKENS = 1024
-
-
-def _ollama_v1_url(base_url: str | None) -> str:
-    url = (base_url or OLLAMA_DEFAULT_BASE_URL).rstrip("/")
-    return url if url.endswith(_OLLAMA_V1_SUFFIX) else url + _OLLAMA_V1_SUFFIX
 
 
 def _require_key(connection_id: str, target: ResolvedModelTarget, key_store: Any) -> str:
@@ -92,17 +85,11 @@ def build_agno_model(
             kwargs["temperature"] = temperature
         return Claude(**kwargs)
 
-    if target.preset_id == "ollama":
-        api_key = OLLAMA_API_KEY_PLACEHOLDER
-        base_url = _ollama_v1_url(target.base_url)
-    else:
-        api_key = _require_key(connection_id, target, key_store)
-        base_url = target.base_url
-
+    api_key = _require_key(connection_id, target, key_store)
     common: dict[str, Any] = {
         "id": target.model,
         "api_key": api_key,
-        "base_url": base_url,
+        "base_url": target.base_url,
         "timeout": _REQUEST_TIMEOUT_SECONDS,
         "max_retries": 0,
     }
@@ -478,7 +465,7 @@ def _server_unavailable_error() -> AgentError:
 
 def _model_not_found_error(model: str, *, openai_family: bool) -> AgentError:
     hint = (
-        "请检查模型名称；Ollama 用户可先执行 ollama pull 拉取模型"
+        "请检查模型名称是否正确，并确认当前账号已开通该模型的访问权限"
         if openai_family
         else "请检查模型名称是否正确"
     )

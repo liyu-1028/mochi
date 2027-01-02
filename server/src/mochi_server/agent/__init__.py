@@ -3,7 +3,6 @@
 from .agno_agent import AgnoAgentService
 from .echo_agent import EchoAgentService
 from .errors import AgentError
-from .ollama_probe import OllamaProbeResult, probe_ollama
 from .prompt_builder import format_body_state_prompt
 from .registry import AgentFactory, ProviderRegistry
 from .reply_capper import DEFAULT_MAX_REPLY_CHARS, reply_length_requirement
@@ -29,7 +28,6 @@ __all__ = [
     "AgnoAgentService",
     "DangerLevel",
     "EchoAgentService",
-    "OllamaProbeResult",
     "ProviderRegistry",
     "RunManager",
     "ToolExecution",
@@ -38,7 +36,6 @@ __all__ = [
     "ToolRegistryError",
     "ToolSpec",
     "format_body_state_prompt",
-    "probe_ollama",
     "register_builtin_tools",
     "reply_length_requirement",
 ]

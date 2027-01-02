@@ -31,6 +31,7 @@ export interface ProviderPreset {
   recommendedProtocol: WireProtocol;
   defaultEndpoints: Partial<Record<WireProtocol, string>>;
   modelPlaceholder: string;
+  suggestedModels?: string[];
   allowsCustomEndpoint: boolean;
 }
 
@@ -47,12 +48,6 @@ export interface ModelProfileSummary {
   keyRef?: string;
   maskedKey?: string;
   isDefault: boolean;
-}
-
-export interface OllamaStatus {
-  available: boolean;
-  models: string[];
-  errorHint?: string;
 }
 
 export interface ModelTestResult {
@@ -231,8 +226,6 @@ export const configApi = {
 
   testModel: (id: string): Promise<ModelTestResult> =>
     request(`/config/model-profiles/${encodeURIComponent(id)}/test`, { method: "POST" }),
-
-  ollamaStatus: (): Promise<OllamaStatus> => request("/config/models/ollama-status"),
 
   getVoice: (): Promise<VoiceSettings> => request("/config/voice"),
 

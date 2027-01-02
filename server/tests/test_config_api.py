@@ -100,9 +100,18 @@ def test_model_presets_expose_friendly_defaults(client):
     resp = client.get("/config/model-presets")
     assert resp.status_code == 200
     presets = {item["id"]: item for item in resp.json()}
+    assert presets["deepseek"]["recommendedProtocol"] == "openai_chat"
+    assert presets["deepseek"]["defaultEndpoints"]["openai_chat"] == "https://api.deepseek.com/v1"
+    assert presets["deepseek"]["defaultEndpoints"]["anthropic_messages"] == (
+        "https://api.deepseek.com/anthropic"
+    )
+    assert presets["deepseek"]["suggestedModels"]
+    assert presets["minimax_cn"]["defaultEndpoints"]["openai_chat"] == "https://api.minimaxi.com/v1"
+    assert presets["minimax"]["defaultEndpoints"]["openai_chat"] == "https://api.minimax.io/v1"
+    assert presets["minimax_cn"]["suggestedModels"]
     assert presets["dashscope"]["recommendedProtocol"] == "openai_responses"
     assert presets["zhipu"]["defaultEndpoints"]["openai_chat"].endswith("/paas/v4")
-    assert presets["ollama"]["authKind"] == "none"
+    assert "ollama" not in presets
 
 
 def test_configure_profile_tests_then_stores_key(client, monkeypatch):
@@ -491,21 +500,6 @@ def test_configure_invalid_preset_rejected(client):
         json=_configure_payload(presetId="nope"),
     )
     assert resp.status_code == 422
-
-
-def test_ollama_status_endpoint(client, monkeypatch):
-    from mochi_server.agent import ollama_probe
-    from mochi_server.agent.ollama_probe import OllamaProbeResult
-
-    async def fake_probe(base_url=None, **kwargs):
-        return OllamaProbeResult(available=True, models=["qwen3:8b"])
-
-    monkeypatch.setattr(ollama_probe, "probe_ollama", fake_probe)
-    monkeypatch.setattr("mochi_server.api.config_routes.probe_ollama", fake_probe)
-    resp = client.get("/config/models/ollama-status")
-    assert resp.status_code == 200
-    assert resp.json()["available"] is True
-    assert resp.json()["models"] == ["qwen3:8b"]
 
 
 # ---------------------------------------------------------------------------

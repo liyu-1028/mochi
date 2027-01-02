@@ -1,13 +1,12 @@
 /**
- * OnboardingWizard —— 首次运行的模型来源选择（功能清单 1.5 的模型选择步预留）。
+ * OnboardingWizard —— 首次运行引导。
  *
- * 无模型配置时展示三分支：
- * 1. 探测到 Ollama → 一键启用本地模型（Zero Config 核心路径）
- * 2. 填入 Key → 打开设置面板
- * 3. 试用模式 → 直接开始（echo 桩）
+ * 未配置模型时直接提供两条清晰入口：
+ * 1. 前往设置配置云端模型 Key（DeepSeek / MiniMax / 百炼 / 智谱 / OpenAI / Anthropic 等）
+ * 2. 先用试用模式体验界面与互动
  */
 import { useEffect, useState } from "react";
-import { configApi, type OllamaStatus } from "../api/configClient";
+import { configApi } from "../api/configClient";
 import { useI18n } from "../i18n";
 
 interface OnboardingWizardProps {
@@ -17,24 +16,19 @@ interface OnboardingWizardProps {
 
 export function OnboardingWizard({ onDone, onOpenSettings }: OnboardingWizardProps) {
   const { t } = useI18n();
-  const [ollama, setOllama] = useState<OllamaStatus | null>(null);
   const [checking, setChecking] = useState(true);
-  const [enabling, setEnabling] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      // 已有模型配置 → 不需要引导
       try {
         const profiles = await configApi.listModelProfiles();
         if (!cancelled && profiles.length > 0) {
           onDone();
           return;
         }
-        const status = await configApi.ollamaStatus();
-        if (!cancelled) setOllama(status);
       } catch {
-        // sidecar 未就绪：WS 重连机制会接住，这里保持试用分支
+        // sidecar 未就绪时保持引导，不阻塞用户
       } finally {
         if (!cancelled) setChecking(false);
       }
@@ -43,28 +37,6 @@ export function OnboardingWizard({ onDone, onOpenSettings }: OnboardingWizardPro
       cancelled = true;
     };
   }, [onDone]);
-
-  async function enableOllama() {
-    if (!ollama || ollama.models.length === 0) return;
-    setEnabling(true);
-    try {
-      const result = await configApi.configureModel({
-        profileId: "ollama",
-        connectionId: "ollama",
-        presetId: "ollama",
-        connectionName: "Ollama（本地）",
-        profileName: ollama.models[0],
-        protocol: "openai_chat",
-        baseUrl: "http://127.0.0.1:11434",
-        model: ollama.models[0],
-      });
-      if (!result.ok) throw new Error(result.hint ?? "Ollama unavailable");
-      await configApi.setDefaultModel("ollama");
-      onDone();
-    } catch {
-      setEnabling(false);
-    }
-  }
 
   return (
     <div className="settings-overlay">
@@ -77,30 +49,12 @@ export function OnboardingWizard({ onDone, onOpenSettings }: OnboardingWizardPro
           <p className="settings__feedback">{t("onboarding.searching")}</p>
         ) : (
           <>
-            {ollama?.available && ollama.models.length > 0 ? (
-              <button
-                className="btn settings__wizard-main"
-                onClick={enableOllama}
-                disabled={enabling}
-              >
-                {enabling
-                  ? t("onboarding.enabling")
-                  : t("onboarding.enableOllama", { model: ollama.models[0] })}
-              </button>
-            ) : (
-              <p className="settings__item-sub">{ollama?.errorHint ?? t("onboarding.noOllama")}</p>
-            )}
+            <p className="s-lead">{t("onboarding.setupHint")}</p>
             <div className="settings__actions">
-              <button
-                className="btn btn--ghost"
-                onClick={() => {
-                  // 面板窗口内切到设置视图；设置未完成，不触发 onDone 关窗
-                  onOpenSettings();
-                }}
-              >
+              <button type="button" className="btn" onClick={onOpenSettings}>
                 {t("onboarding.fillKey")}
               </button>
-              <button className="btn btn--ghost" onClick={onDone}>
+              <button type="button" className="btn btn--ghost" onClick={onDone}>
                 {t("onboarding.useTrial")}
               </button>
             </div>

@@ -35,8 +35,6 @@ Language = Literal["zh-CN", "en"]
 # 试用模式：内置 echo 桩（功能清单 1.5），不在 profiles 表中持久化。
 TRIAL_PROFILE_ID = "trial"
 
-OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434"
-
 # 损坏配置备份保留份数（§4.4）。
 _MAX_BACKUPS = 3
 
@@ -220,27 +218,9 @@ class AppConfig(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def default_config(*, ollama_available: bool = False, ollama_model: str | None = None) -> AppConfig:
-    """首次启动的默认配置。
-
-    探测到 Ollama 且有可用模型 → 预填连接与模型配置并设为默认；
-    否则保持空配置，默认走试用模式（echo 桩）。
-    """
-    config = AppConfig()
-    if ollama_available and ollama_model:
-        config.model.connections["ollama"] = ModelConnectionConfig(
-            preset_id="ollama",
-            display_name="Ollama（本地）",
-            endpoints={"openai_chat": OLLAMA_DEFAULT_BASE_URL},
-        )
-        config.model.profiles["ollama"] = ModelProfileConfig(
-            connection_id="ollama",
-            display_name=ollama_model,
-            protocol="openai_chat",
-            model=ollama_model,
-        )
-        config.model.default_profile = "ollama"
-    return config
+def default_config() -> AppConfig:
+    """首次启动的默认配置：空模型列表，默认走试用模式（echo 桩），待用户配置云端模型。"""
+    return AppConfig()
 
 
 # ---------------------------------------------------------------------------
@@ -249,11 +229,15 @@ def default_config(*, ollama_available: bool = False, ollama_model: str | None =
 
 
 def _infer_preset_id(kind: str, base_url: str | None) -> str:
-    if kind == "ollama":
-        return "ollama"
     if kind == "anthropic":
         return "anthropic"
     url = (base_url or "").lower()
+    if "deepseek.com" in url:
+        return "deepseek"
+    if "minimaxi.com" in url:
+        return "minimax_cn"
+    if "minimax.io" in url:
+        return "minimax"
     if "dashscope" in url or "maas.aliyuncs.com" in url:
         return "dashscope"
     if "bigmodel.cn" in url:
@@ -289,8 +273,6 @@ def _migrate_1_to_2(raw: dict[str, Any]) -> dict[str, Any]:
         endpoints: dict[str, str] = {}
         if base_url:
             endpoints[protocol] = base_url
-        elif kind == "ollama":
-            endpoints[protocol] = OLLAMA_DEFAULT_BASE_URL
         connection: dict[str, Any] = {
             "preset_id": _infer_preset_id(kind, base_url),
             "display_name": provider.get("display_name", provider_id),
@@ -398,19 +380,38 @@ def _validate_model_references(config: AppConfig) -> None:
 # ---------------------------------------------------------------------------
 
 
-def load_config(
-    path: Path,
-    *,
-    ollama_available: bool = False,
-    ollama_model: str | None = None,
-) -> AppConfig:
+def _prune_retired_ollama(config: AppConfig) -> bool:
+    """平滑清理旧配置中已下线的 ollama 预设条目，避免触发损坏配置回退。"""
+    retired_conns = {
+        cid for cid, conn in config.model.connections.items() if conn.preset_id == "ollama"
+    }
+    if not retired_conns:
+        return False
+    removed_profiles = [
+        pid
+        for pid, profile in config.model.profiles.items()
+        if profile.connection_id in retired_conns
+    ]
+    for pid in removed_profiles:
+        del config.model.profiles[pid]
+    for cid in retired_conns:
+        del config.model.connections[cid]
+    if config.model.default_profile in removed_profiles:
+        config.model.default_profile = TRIAL_PROFILE_ID
+    if config.voice.connection_id in retired_conns:
+        config.voice.connection_id = None
+    logger.info("已自动清理已下线的旧 ollama 模型配置：%s", sorted(retired_conns))
+    return True
+
+
+def load_config(path: Path) -> AppConfig:
     """读取并校验配置；文件不存在时生成默认配置并落盘。
 
     损坏/校验失败：备份为 ``config.toml.bak-<ts>``（保留最近 _MAX_BACKUPS 份），
     以默认配置重启（规范 §4.4；UI 提示由调用方负责）。
     """
     if not path.exists():
-        config = default_config(ollama_available=ollama_available, ollama_model=ollama_model)
+        config = default_config()
         save_config(path, config)
         return config
 
@@ -420,19 +421,20 @@ def load_config(
         source_version = raw.get("config_version", 1)
         raw = migrate(raw)
         config = AppConfig.model_validate(raw)
+        pruned = _prune_retired_ollama(config)
         _validate_model_references(config)
-        if isinstance(source_version, int) and source_version < CONFIG_VERSION:
+        if (isinstance(source_version, int) and source_version < CONFIG_VERSION) or pruned:
             try:
                 save_config(path, config)
             except OSError as exc:
                 # 内存中的已迁移配置仍可正常运行；避免仅因升级落盘失败就把原文件
                 # 当作损坏配置备份并覆盖为默认值。
-                logger.warning("配置已迁移但暂时无法落盘，将在下次启动重试：%s", exc)
+                logger.warning("配置已更新但暂时无法落盘，将在下次启动重试：%s", exc)
         return config
     except (OSError, tomllib.TOMLDecodeError, ValidationError, ConfigError) as exc:
         logger.warning("配置加载失败（%s），备份后使用默认配置：%s", exc, path)
         _backup_corrupt(path)
-        config = default_config(ollama_available=ollama_available, ollama_model=ollama_model)
+        config = default_config()
         save_config(path, config)
         return config
 

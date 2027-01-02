@@ -24,7 +24,6 @@ from agno.models.openai.like import OpenAILike
 from mochi_server.agent.emotion import classify_reply_emotion
 from mochi_server.agent.errors import AgentError
 from mochi_server.agent.model_factory import (
-    OLLAMA_API_KEY_PLACEHOLDER,
     build_agno_model,
     complete_text,
     ping_model,
@@ -89,26 +88,7 @@ def test_build_agno_model_routes_protocols_and_presets() -> None:
     assert isinstance(m_bailian, OpenAILike)
     assert m_bailian.base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
-    # 3. Ollama → OpenAILike + 自动补 /v1 + 占位 Key（无需钥匙串）
-    m_ollama = build_agno_model(
-        "ollama",
-        ResolvedModelTarget(
-            connection_id="ollama",
-            preset_id="ollama",
-            display_name="Ollama",
-            protocol="openai_chat",
-            base_url="http://127.0.0.1:11434",
-            model="qwen2.5:1.5b",
-        ),
-        _FakeKeyStore(),
-        temperature=0.1,
-    )
-    assert isinstance(m_ollama, OpenAILike)
-    assert m_ollama.api_key == OLLAMA_API_KEY_PLACEHOLDER
-    assert m_ollama.base_url == "http://127.0.0.1:11434/v1"
-    assert m_ollama.temperature == 0.1
-
-    # 4. openai_responses → OpenAIResponses
+    # 3. openai_responses → OpenAIResponses
     m_resp = build_agno_model(
         "conn",
         ResolvedModelTarget(
@@ -120,8 +100,10 @@ def test_build_agno_model_routes_protocols_and_presets() -> None:
             model="glm-5",
         ),
         keys,
+        temperature=0.1,
     )
     assert isinstance(m_resp, OpenAIResponses)
+    assert m_resp.temperature == 0.1
 
     # 5. anthropic_messages → Claude，base_url 与 max_retries 落 client_params
     m_claude = build_agno_model(
@@ -140,6 +122,45 @@ def test_build_agno_model_routes_protocols_and_presets() -> None:
     assert m_claude.client_params == {
         "max_retries": 0,
         "base_url": "https://claude.proxy.example/v1",
+    }
+
+    # 6. DeepSeek / MiniMax CN / MiniMax 走 OpenAILike（openai_chat）或 Claude（anthropic_messages）
+    for pid, url, model_id in (
+        ("deepseek", "https://api.deepseek.com/v1", "deepseek-flash"),
+        ("minimax_cn", "https://api.minimaxi.com/v1", "MiniMax-M4"),
+        ("minimax", "https://api.minimax.io/v1", "MiniMax-M4"),
+    ):
+        m_compat = build_agno_model(
+            "conn",
+            ResolvedModelTarget(
+                connection_id="conn",
+                preset_id=pid,
+                display_name=pid,
+                protocol="openai_chat",
+                base_url=url,
+                model=model_id,
+            ),
+            keys,
+        )
+        assert isinstance(m_compat, OpenAILike)
+        assert m_compat.base_url == url
+
+    m_mm_anthropic = build_agno_model(
+        "conn",
+        ResolvedModelTarget(
+            connection_id="conn",
+            preset_id="minimax_cn",
+            display_name="MiniMax CN",
+            protocol="anthropic_messages",
+            base_url="https://api.minimaxi.com/anthropic",
+            model="MiniMax-M4",
+        ),
+        keys,
+    )
+    assert isinstance(m_mm_anthropic, Claude)
+    assert m_mm_anthropic.client_params == {
+        "max_retries": 0,
+        "base_url": "https://api.minimaxi.com/anthropic",
     }
 
 

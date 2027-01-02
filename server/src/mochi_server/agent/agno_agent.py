@@ -275,6 +275,7 @@ class AgnoAgentService(AgentService):
             system_message=effective_system,
             tools=tools or None,
             markdown=False,
+            telemetry=False,
             add_history_to_context=False,
             store_history_messages=False,
             store_events=False,
@@ -731,7 +732,7 @@ class AgnoAgentService(AgentService):
             return
 
         async def _run() -> None:
-            await self._memory.extract_and_store(self._model, user_text, preset_id=self._preset_id)
+            await self._memory.extract_and_store(self._model, user_text)
 
         task = asyncio.create_task(_run())
         self._background.add(task)

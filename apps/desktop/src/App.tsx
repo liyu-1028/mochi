@@ -257,7 +257,7 @@ export default function App() {
     };
   }, [locale]);
 
-  // 面板窗口完成初始设置（一键 Ollama / 试用模式）后同步状态
+  // 面板窗口完成初始设置（配置模型 / 试用模式）后同步状态
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     const unlisten = listen(EVENT_ONBOARDING_DONE, () => setOnboardingDone(true));

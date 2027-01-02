@@ -788,6 +788,105 @@
 }
 
 /* ---- 表单（模型配置 / 语音引擎） ---- */
+.model-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.model-toolbar .btn {
+  flex-shrink: 0;
+}
+
+.model-form__head h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--s-ink);
+}
+
+.model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.model-chip {
+  border: 1px solid var(--s-border);
+  border-radius: 999px;
+  background: var(--s-bg);
+  color: var(--s-muted);
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.model-chip:hover {
+  background: var(--s-hover-bg);
+  color: var(--s-ink);
+}
+
+.model-chip--active {
+  border-color: var(--s-accent);
+  background: var(--s-accent-tint);
+  color: var(--s-accent-ink);
+}
+
+.model-form__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--s-ink);
+  cursor: pointer;
+}
+
+.model-form__check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--s-accent);
+  cursor: pointer;
+}
+
+.model-form__adv-toggle {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--s-accent-ink);
+  cursor: pointer;
+}
+
+.model-form__adv-toggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.model-form__advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--s-bg);
+  border: 1px solid var(--s-divider);
+}
+
+.model-trial-link {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: 2px;
+}
+
 .settings__form {
   display: flex;
   flex-direction: column;

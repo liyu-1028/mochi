@@ -1,7 +1,7 @@
 """核心回归测试套件（已迁至 Agno 底座）。
 
 覆盖关键不变量：
-1. 模型工厂：Ollama /v1 规整、缺 Key 鉴权报错、全矩阵 SDK 错误码翻译、thinking/text 流分拣；
+1. 模型工厂：缺 Key 鉴权报错、全矩阵 SDK 错误码翻译、thinking/text 流分拣；
 2. 工具注册表：五重注册校验、声明/执行双轨原则、执行期错误分类收敛；
 3. Agno 推理循环：tool_call → 执行 → tool role 消息回灌 → 文本流式完整时序；
 4. 协议确认模型：tool.confirm 与 requiresConfirmation；
@@ -31,7 +31,6 @@ from mochi_server.agent import (
 )
 from mochi_server.agent.errors import AgentError
 from mochi_server.agent.model_factory import (
-    _ollama_v1_url,
     build_agno_model,
     translate_model_error,
 )
@@ -52,13 +51,6 @@ from mochi_server.store import SessionStore
 
 
 class TestModelFactoryRegression:
-    def test_ollama_v1_endpoint_formatting(self) -> None:
-        assert _ollama_v1_url(None) == "http://127.0.0.1:11434/v1"
-        assert _ollama_v1_url("http://localhost:11434") == "http://localhost:11434/v1"
-        assert _ollama_v1_url("http://localhost:11434/") == "http://localhost:11434/v1"
-        assert _ollama_v1_url("http://localhost:11434/v1") == "http://localhost:11434/v1"
-        assert _ollama_v1_url("http://localhost:11434/v1/") == "http://localhost:11434/v1"
-
     def test_missing_key_raises_model_auth(self) -> None:
         cfg = ResolvedModelTarget(
             connection_id="openai",

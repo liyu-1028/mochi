@@ -17,7 +17,6 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 
-from ..agent.ollama_probe import probe_ollama
 from ..agent.registry import AgentFactory
 from ..config import (
     TRIAL_PROFILE_ID,
@@ -793,19 +792,3 @@ async def test_model_profile(profile_id: str, request: Request) -> dict:
     registry = _registry(request)
     ok, hint = await registry.test_profile(profile_id)
     return ModelTestResult(ok=ok, hint=hint).model_dump(by_alias=True, exclude_none=True)
-
-
-@router.get("/models/ollama-status")
-async def ollama_status(request: Request) -> dict:
-    registry = _registry(request)
-    ollama_connection = next(
-        (
-            connection
-            for connection in registry.config.model.connections.values()
-            if connection.preset_id == "ollama"
-        ),
-        None,
-    )
-    base_url = ollama_connection.endpoints.get("openai_chat") if ollama_connection else None
-    result = await probe_ollama(base_url) if base_url else await probe_ollama()
-    return result.model_dump(by_alias=True, exclude_none=True)

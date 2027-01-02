@@ -1,10 +1,9 @@
 """FastAPI 入口：/health + /ws（协议 v0.1 事件流）+ /config（REST 管理端点）。
 
-启动流程（Zero Config，config-format.md §6）：
-1. lifespan 探测本地 Ollama（1.5s 硬超时）
-2. load_config：首启生成默认配置（探测到 Ollama → 预填默认 provider；否则试用模式）
-3. AgentFactory 就绪，/ws 与 /config 端点可用
-4. 写 <userData>/runtime.json（端口/pid/协议版本）供桌面壳发现（M1-S0）
+启动流程：
+1. load_config：首启生成默认配置（试用模式，待用户配置云端模型）
+2. AgentFactory 就绪，/ws 与 /config 端点可用
+3. 写 <userData>/runtime.json（端口/pid/协议版本）供桌面壳发现（M1-S0）
 """
 
 from __future__ import annotations
@@ -26,7 +25,6 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import __version__
 from .agent import RunManager
-from .agent.ollama_probe import probe_ollama
 from .agent.registry import AgentFactory
 from .agent.service import AgentService
 from .agno_store import LazyAgnoDb
@@ -176,12 +174,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     _install_log_filter()  # uvicorn 在启动期才装 handler，这里再补一次
     _setup_file_logging()  # 日志落盘，release 下可查请求/CORS 到达情况
     if app.state.registry is None and app.state.agent is None:
-        probe = await probe_ollama()
-        config = load_config(
-            get_config_path(),
-            ollama_available=probe.available,
-            ollama_model=probe.models[0] if probe.models else None,
-        )
+        config = load_config(get_config_path())
         if app.state.memory_service is not None:
             app.state.memory_service.set_auto_extract(config.memory.auto_extract)
         app.state.registry = AgentFactory(
@@ -194,11 +187,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             skin_registry=app.state.skin_registry,
             motion_library=app.state.motion_library,
         )
-        logger.info(
-            "配置就绪：default_profile=%s（Ollama %s）",
-            config.model.default_profile,
-            "已发现" if probe.available else "未发现",
-        )
+        logger.info("配置就绪：default_profile=%s", config.model.default_profile)
     registry = app.state.registry
     active_skin = registry.config.character.active_skin if registry is not None else ""
     if registry is not None and active_skin and not app.state.skin_registry.has(active_skin):
@@ -236,7 +225,7 @@ def create_app(
 
     - ``agent`` 显式注入（S1 兼容路径）：跳过配置/registry，直接使用该 agent；
     - ``config`` 显式注入：跳过 lifespan 的探测与文件读写，直接构建 registry；
-    - 都不传（生产路径）：lifespan 内探测 Ollama + 加载/生成配置。
+    - 都不传（生产路径）：lifespan 内加载/生成配置并构建 registry。
     """
     app = FastAPI(title="mochi-server", version=__version__, lifespan=_lifespan)
     # CORS：前端（1420 / Tauri 壳）与 sidecar（8199）不同源，浏览器对非简单请求

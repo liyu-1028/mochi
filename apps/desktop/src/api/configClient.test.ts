@@ -59,11 +59,11 @@ describe("configApi", () => {
   });
 
   it("setDefaultModel PUT /config/model-profiles/{id}/default", async () => {
-    const fetchMock = mockFetch({ defaultProfile: "ollama" });
-    const resp = await configApi.setDefaultModel("ollama");
-    expect(resp.defaultProfile).toBe("ollama");
+    const fetchMock = mockFetch({ defaultProfile: "deepseek-flash" });
+    const resp = await configApi.setDefaultModel("deepseek-flash");
+    expect(resp.defaultProfile).toBe("deepseek-flash");
     expect(fetchMock.mock.calls[0][0]).toBe(
-      "http://127.0.0.1:8199/config/model-profiles/ollama/default",
+      "http://127.0.0.1:8199/config/model-profiles/deepseek-flash/default",
     );
   });
 
@@ -78,20 +78,13 @@ describe("configApi", () => {
       configApi.configureModel({
         profileId: "cloud",
         connectionId: "cloud",
-        presetId: "ollama",
-        connectionName: "x",
-        profileName: "x",
+        presetId: "deepseek",
+        connectionName: "DeepSeek",
+        profileName: "DeepSeek",
         protocol: "openai_chat",
-        model: "m",
+        model: "deepseek-flash",
       }),
     ).rejects.toThrow("提供方 cloud 已存在");
-  });
-
-  it("ollamaStatus 返回探测结果", async () => {
-    mockFetch({ available: true, models: ["qwen3:8b"] });
-    const status = await configApi.ollamaStatus();
-    expect(status.available).toBe(true);
-    expect(status.models).toEqual(["qwen3:8b"]);
   });
 
   it("getCharacter GET /config/character", async () => {

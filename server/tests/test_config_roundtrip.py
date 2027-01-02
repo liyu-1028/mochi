@@ -30,9 +30,9 @@ def _sample_config() -> AppConfig:
                     endpoints={"openai_chat": "https://api.example.com/v1"},
                     key_ref="mochi:provider:my_cloud",
                 ),
-                "local": ModelConnectionConfig(
-                    preset_id="ollama",
-                    display_name="Ollama（本地）",
+                "deepseek": ModelConnectionConfig(
+                    preset_id="deepseek",
+                    display_name="DeepSeek",
                 ),
             },
             profiles={
@@ -42,34 +42,65 @@ def _sample_config() -> AppConfig:
                     protocol="openai_chat",
                     model="example-chat",
                 ),
-                "local": ModelProfileConfig(
-                    connection_id="local",
-                    display_name="qwen3:8b",
+                "deepseek": ModelProfileConfig(
+                    connection_id="deepseek",
+                    display_name="deepseek-flash",
                     protocol="openai_chat",
-                    model="qwen3:8b",
+                    model="deepseek-flash",
                 ),
             },
         )
     )
 
 
-def test_first_run_generates_default_with_ollama(tmp_path):
+def test_first_run_generates_trial_default(tmp_path):
     path = tmp_path / "config.toml"
-    config = load_config(path, ollama_available=True, ollama_model="qwen3:8b")
+    config = load_config(path)
 
     assert path.exists()
-    assert config.model.default_profile == "ollama"
-    assert config.model.connections["ollama"].preset_id == "ollama"
-    assert config.model.profiles["ollama"].model == "qwen3:8b"
-
-
-def test_first_run_without_ollama_falls_back_to_trial(tmp_path):
-    path = tmp_path / "config.toml"
-    config = load_config(path, ollama_available=False)
-
     assert config.model.default_profile == TRIAL_PROFILE_ID
     assert config.model.connections == {}
     assert config.model.profiles == {}
+
+
+def test_retired_ollama_config_is_pruned_cleanly_on_load(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        """config_version = 3
+
+[model]
+default_profile = "ollama"
+
+[model.connections.ollama]
+preset_id = "ollama"
+display_name = "Ollama（本地）"
+
+[model.connections.bailian-voice]
+preset_id = "dashscope"
+display_name = "百炼（语音）"
+key_ref = "mochi:provider:bailian-voice"
+
+[model.profiles.ollama]
+connection_id = "ollama"
+display_name = "Ollama（本地）"
+protocol = "openai_chat"
+model = "qwen2.5:1.5b"
+
+[voice]
+tts_enabled = true
+connection_id = "bailian-voice"
+voice_id = "longyumi_v3"
+""",
+        encoding="utf-8",
+    )
+
+    loaded = load_config(path)
+    assert loaded.model.default_profile == TRIAL_PROFILE_ID
+    assert "ollama" not in loaded.model.connections
+    assert "ollama" not in loaded.model.profiles
+    assert "bailian-voice" in loaded.model.connections
+    assert loaded.voice.connection_id == "bailian-voice"
+    assert not list(tmp_path.glob("config.toml.bak-*"))
 
 
 def test_save_load_roundtrip_equivalent(tmp_path):
@@ -79,7 +110,7 @@ def test_save_load_roundtrip_equivalent(tmp_path):
     loaded = load_config(path)
 
     assert loaded == original
-    assert loaded.model.connections["local"].endpoints == {}
+    assert loaded.model.connections["deepseek"].endpoints == {}
 
 
 def test_saved_toml_contains_no_none_literals(tmp_path):
