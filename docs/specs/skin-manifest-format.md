@@ -30,4 +30,4 @@ Mochi 采用 **PixiJS 7 + Live2D Cubism 4/5** 渲染角色。应用内置官方 
 - `DELETE /skins/{id}`：删除用户导入的角色（内置角色不可删除）。
 - `PUT /config/character`：更新当前激活的 `activeSkin` 并跨窗口同步。
 
-角色素材许可独立于项目 MIT 源码许可，详见 [LICENSE-ASSETS.md](../../LICENSE-ASSETS.md)。
+角色素材许可独立于项目 Apache-2.0 源码许可，详见 [LICENSE-ASSETS.md](../../LICENSE-ASSETS.md)。

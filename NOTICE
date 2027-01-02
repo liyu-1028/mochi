@@ -1,0 +1,13 @@
+Mochi (团子 Mochi)
+Copyright 2026-2027 liyu-1028 and Mochi Contributors
+https://github.com/liyu-1028/mochi
+
+This product includes software developed by the Mochi Contributors,
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components and assets:
+- Agno (https://github.com/agno-agi/agno), licensed under the Apache License 2.0.
+- Tauri (https://github.com/tauri-apps/tauri), dual-licensed under MIT OR Apache-2.0.
+- Live2D Cubism Core for Web and official sample models (Hiyori / Mao) are NOT
+  covered by the Apache License 2.0; see LICENSE-ASSETS.md for their separate
+  proprietary and free material license terms.

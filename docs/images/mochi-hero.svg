@@ -1,0 +1,458 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-label="Mochi - 会呼吸、懂陪伴的桌面 AI 伙伴">
+  <defs>
+    <!-- Card background gradient: warm cream to soft sakura blush -->
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFDFD" />
+      <stop offset="48%" stop-color="#FFF3F6" />
+      <stop offset="100%" stop-color="#FCE1EB" />
+    </linearGradient>
+
+    <!-- Soft sakura halo behind mascot -->
+    <radialGradient id="sakuraHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFA6C2" stop-opacity="0.72" />
+      <stop offset="52%" stop-color="#FFCCE0" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#FCE1EB" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Glossy dark cocoa frame body -->
+    <linearGradient id="deviceBody" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4A3D43" />
+      <stop offset="14%" stop-color="#352B30" />
+      <stop offset="86%" stop-color="#272024" />
+      <stop offset="100%" stop-color="#1E181B" />
+    </linearGradient>
+
+    <!-- Inner screen ambient gradient -->
+    <radialGradient id="screenGlow" cx="50%" cy="42%" r="62%">
+      <stop offset="0%" stop-color="#4B3440" />
+      <stop offset="58%" stop-color="#2B2127" />
+      <stop offset="100%" stop-color="#1C161A" />
+    </radialGradient>
+
+    <!-- Neon pink rim stroke gradient -->
+    <linearGradient id="neonPink" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF9BB7" />
+      <stop offset="50%" stop-color="#FF6B93" />
+      <stop offset="100%" stop-color="#FF8CAB" />
+    </linearGradient>
+
+    <!-- Squishy Mochi body 3D soft gradient -->
+    <radialGradient id="mochiBody" cx="38%" cy="28%" r="70%">
+      <stop offset="0%" stop-color="#FFF7F9" />
+      <stop offset="38%" stop-color="#FFE0E8" />
+      <stop offset="80%" stop-color="#FFC6D5" />
+      <stop offset="100%" stop-color="#F5AFC2" />
+    </radialGradient>
+
+    <!-- Mochi paw soft gradient -->
+    <radialGradient id="mochiPaw" cx="40%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#FFF4F7" />
+      <stop offset="65%" stop-color="#FFD4DF" />
+      <stop offset="100%" stop-color="#F4B2C4" />
+    </radialGradient>
+
+    <!-- Waveform bar gradient -->
+    <linearGradient id="waveGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFD6E2" />
+      <stop offset="55%" stop-color="#FF7EA1" />
+      <stop offset="100%" stop-color="#E85A83" />
+    </linearGradient>
+
+    <!-- Soft glow filters -->
+    <filter id="pinkGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5.5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#5A3446" flood-opacity="0.22" />
+    </filter>
+
+    <filter id="mochiShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#4A2535" flood-opacity="0.24" />
+    </filter>
+
+    <filter id="cheekBlur" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.2" />
+    </filter>
+
+    <clipPath id="cardClip">
+      <rect x="0" y="0" width="1200" height="380" rx="28" ry="28" />
+    </clipPath>
+
+    <style>
+      .brand-title {
+        font-family: "SF Pro Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+        font-weight: 800;
+        font-size: 98px;
+        letter-spacing: -2.5px;
+        fill: #2B1F2E;
+      }
+      .subtitle-zh {
+        font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+        font-weight: 600;
+        font-size: 27px;
+        letter-spacing: 1.4px;
+        fill: #5B4857;
+      }
+      .subtitle-en {
+        font-family: "SF Pro Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+        font-weight: 500;
+        font-size: 18px;
+        letter-spacing: 0.35px;
+        fill: #988291;
+      }
+      .pill-text {
+        font-family: "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+        font-weight: 600;
+        font-size: 13px;
+        fill: #A44C68;
+      }
+      .screen-pill {
+        font-family: "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+        font-weight: 600;
+        font-size: 11px;
+        fill: #F6DCE4;
+      }
+      .bubble-text {
+        font-family: "SF Pro Rounded", "SF Pro Text", "Segoe UI", sans-serif;
+        font-weight: 700;
+        font-size: 15px;
+        fill: #B84A6A;
+      }
+
+      /* Cute squishy jelly bounce for Mochi */
+      @keyframes mochiSquish {
+        0%, 100% {
+          transform: translate(0px, 0px) scale(1, 1);
+        }
+        25% {
+          transform: translate(0px, -6px) scale(0.97, 1.04);
+        }
+        50% {
+          transform: translate(0px, 2px) scale(1.045, 0.955);
+        }
+        75% {
+          transform: translate(0px, -3px) scale(0.985, 1.02);
+        }
+      }
+
+      /* Natural blink animation */
+      @keyframes mochiBlink {
+        0%, 42%, 48%, 88%, 94%, 100% {
+          transform: scaleY(1);
+        }
+        45%, 91% {
+          transform: scaleY(0.08);
+        }
+      }
+
+      /* Waving right paw */
+      @keyframes pawWave {
+        0%, 100% { transform: rotate(0deg); }
+        20% { transform: rotate(-16deg); }
+        40% { transform: rotate(10deg); }
+        60% { transform: rotate(-12deg); }
+        80% { transform: rotate(4deg); }
+      }
+
+      /* Head sprout gentle sway */
+      @keyframes sproutSway {
+        0%, 100% { transform: rotate(-4deg); }
+        50% { transform: rotate(8deg); }
+      }
+
+      /* Brand 'i' pink dot gentle hop */
+      @keyframes dotHop {
+        0%, 72%, 100% { transform: translateY(0px) scale(1); }
+        80% { transform: translateY(-9px) scale(1.08); }
+        88% { transform: translateY(0px) scale(1.12, 0.88); }
+        94% { transform: translateY(-3px) scale(1); }
+      }
+
+      /* Floating speech bubble & hearts */
+      @keyframes floatSoft {
+        0%, 100% { transform: translateY(0px) rotate(-2deg); }
+        50% { transform: translateY(-9px) rotate(2deg); }
+      }
+      @keyframes floatHeart {
+        0%, 100% { transform: translateY(0px) scale(1); opacity: 0.9; }
+        50% { transform: translateY(-11px) scale(1.12); opacity: 1; }
+      }
+      @keyframes sparkleTwinkle {
+        0%, 100% { transform: scale(0.72) rotate(0deg); opacity: 0.45; }
+        50% { transform: scale(1.15) rotate(22deg); opacity: 1; }
+      }
+
+      /* Soft pulsing concentric rings */
+      @keyframes ringPulse {
+        0%, 100% { opacity: 0.42; transform: scale(1); }
+        50% { opacity: 0.72; transform: scale(1.025); }
+      }
+
+      /* Live voice / AI pulse waveform bars */
+      @keyframes wave1 { 0%, 100% { transform: scaleY(0.45); } 50% { transform: scaleY(1.0); } }
+      @keyframes wave2 { 0%, 100% { transform: scaleY(0.85); } 45% { transform: scaleY(0.35); } 80% { transform: scaleY(1.0); } }
+      @keyframes wave3 { 0%, 100% { transform: scaleY(0.55); } 35% { transform: scaleY(1.0); } 75% { transform: scaleY(0.40); } }
+      @keyframes wave4 { 0%, 100% { transform: scaleY(0.95); } 50% { transform: scaleY(0.42); } }
+      @keyframes wave5 { 0%, 100% { transform: scaleY(0.48); } 60% { transform: scaleY(0.92); } }
+
+      /* Online status dot pulse */
+      @keyframes statusPulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.45; }
+      }
+
+      .mochi-character {
+        transform-box: fill-box;
+        transform-origin: 50% 88%;
+        animation: mochiSquish 3.4s ease-in-out infinite;
+      }
+      .mochi-eyes {
+        transform-box: fill-box;
+        transform-origin: 50% 50%;
+        animation: mochiBlink 4.6s ease-in-out infinite;
+      }
+      .paw-right {
+        transform-box: fill-box;
+        transform-origin: 25% 70%;
+        animation: pawWave 2.8s ease-in-out infinite;
+      }
+      .sprout {
+        transform-box: fill-box;
+        transform-origin: 50% 100%;
+        animation: sproutSway 3.2s ease-in-out infinite;
+      }
+      .brand-dot {
+        transform-box: fill-box;
+        transform-origin: 50% 50%;
+        animation: dotHop 4.2s ease-in-out infinite;
+      }
+      .float-bubble {
+        transform-box: fill-box;
+        transform-origin: 50% 50%;
+        animation: floatSoft 3.6s ease-in-out infinite;
+      }
+      .float-heart {
+        transform-box: fill-box;
+        transform-origin: 50% 50%;
+        animation: floatHeart 3.1s ease-in-out infinite;
+      }
+      .sparkle-a {
+        transform-box: fill-box;
+        transform-origin: 50% 50%;
+        animation: sparkleTwinkle 2.6s ease-in-out infinite;
+      }
+      .sparkle-b {
+        transform-box: fill-box;
+        transform-origin: 50% 50%;
+        animation: sparkleTwinkle 3.2s ease-in-out 0.9s infinite;
+      }
+      .halo-rings {
+        transform-box: fill-box;
+        transform-origin: 50% 50%;
+        animation: ringPulse 5.2s ease-in-out infinite;
+      }
+      .wbar {
+        transform-box: fill-box;
+        transform-origin: 50% 50%;
+      }
+      .wbar-1 { animation: wave1 1.4s ease-in-out infinite; }
+      .wbar-2 { animation: wave2 1.7s ease-in-out infinite; }
+      .wbar-3 { animation: wave3 1.3s ease-in-out infinite; }
+      .wbar-4 { animation: wave4 1.6s ease-in-out infinite; }
+      .wbar-5 { animation: wave5 1.5s ease-in-out infinite; }
+      .status-dot { animation: statusPulse 2.2s ease-in-out infinite; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <!-- Soft pastel card background -->
+    <rect x="0" y="0" width="1200" height="380" rx="28" fill="url(#cardBg)" />
+
+    <!-- Delicate background contour curves on left -->
+    <circle cx="835" cy="195" r="395" fill="none" stroke="#F6C8D8" stroke-width="1.2" opacity="0.35" />
+    <circle cx="835" cy="195" r="485" fill="none" stroke="#F6C8D8" stroke-width="1" opacity="0.22" />
+
+    <!-- Glowing sakura halo + concentric rings behind right mascot -->
+    <circle cx="835" cy="195" r="240" fill="url(#sakuraHalo)" />
+    <g class="halo-rings">
+      <circle cx="835" cy="195" r="172" fill="none" stroke="#FFFFFF" stroke-width="2" opacity="0.7" />
+      <circle cx="835" cy="195" r="205" fill="none" stroke="#FFB8CD" stroke-width="2" opacity="0.55" />
+      <circle cx="835" cy="195" r="236" fill="none" stroke="#FF9DBB" stroke-width="1.5" opacity="0.4" />
+    </g>
+
+    <!-- ==================== LEFT: BRAND TYPOGRAPHY ==================== -->
+    <g transform="translate(82, 0)">
+      <!-- Title "Moch" + dotless "ı" + bouncing pink dot centered on stem -->
+      <text x="0" y="182" class="brand-title">Mochı</text>
+      <circle cx="262" cy="112" r="9.5" fill="#FF6B93" class="brand-dot" />
+
+      <!-- Bilingual subtitle (inspired by Bili Music clean hierarchy) -->
+      <text x="3" y="232" class="subtitle-zh">会呼吸、懂陪伴的桌面 AI 伙伴</text>
+      <text x="4" y="266" class="subtitle-en">A living, breathing desktop AI companion</text>
+
+      <!-- Clean minimal stack pills -->
+      <g transform="translate(3, 294)">
+        <rect x="0" y="0" width="96" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.78" stroke="#F4C5D4" stroke-width="1" />
+        <text x="48" y="18.5" text-anchor="middle" class="pill-text">Live2D 2.5D</text>
+
+        <rect x="108" y="0" width="96" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.78" stroke="#F4C5D4" stroke-width="1" />
+        <text x="156" y="18.5" text-anchor="middle" class="pill-text">Agno Agent</text>
+
+        <rect x="216" y="0" width="132" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.78" stroke="#F4C5D4" stroke-width="1" />
+        <text x="282" y="18.5" text-anchor="middle" class="pill-text">macOS · Windows</text>
+      </g>
+    </g>
+
+    <!-- ==================== RIGHT: GLOSSY STAGE + CUTE MOCHI ==================== -->
+    <!-- Ground shadow & soft reflection -->
+    <ellipse cx="835" cy="342" rx="126" ry="15" fill="#7D4C60" opacity="0.18" />
+    <ellipse cx="835" cy="344" rx="88" ry="8" fill="#5D3244" opacity="0.15" />
+
+    <!-- Glossy dark-cocoa companion stage box (with subtle cat-ear neon contour) -->
+    <g filter="url(#softShadow)">
+      <rect x="708" y="148" width="254" height="186" rx="34" fill="url(#deviceBody)" />
+      <!-- Subtle specular rim highlight -->
+      <rect x="710" y="150" width="250" height="182" rx="32" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5" />
+
+      <!-- Inner glossy display screen -->
+      <rect x="726" y="166" width="218" height="150" rx="22" fill="url(#screenGlow)" />
+      <!-- Screen glass reflection sheen -->
+      <path d="M746 166 L870 166 L824 242 L726 242 L726 186 Q726 166 746 166 Z" fill="#FFFFFF" opacity="0.045" />
+
+      <!-- Glowing sakura-pink neon rim around frame (clean rounded contour) -->
+      <rect
+        x="718"
+        y="158"
+        width="234"
+        height="166"
+        rx="28"
+        fill="none"
+        stroke="url(#neonPink)"
+        stroke-width="3.2"
+        filter="url(#pinkGlow)"
+      />
+    </g>
+
+    <!-- Inside the companion screen: live status badge + animated AI voice waveform -->
+    <g>
+      <!-- Status pill top-left inside screen -->
+      <rect x="742" y="180" width="118" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.08" stroke="#FF9DBB" stroke-opacity="0.28" stroke-width="1" />
+      <circle cx="754" cy="191" r="3.8" fill="#7CE3A6" class="status-dot" />
+      <text x="764" y="194.8" class="screen-pill">Mochi · Online</text>
+
+      <!-- Animated 5-bar warm voice/thought pulse in center -->
+      <g transform="translate(835, 248)">
+        <rect x="-46" y="-22" width="11" height="44" rx="5.5" fill="url(#waveGrad)" class="wbar wbar-1" />
+        <rect x="-26" y="-30" width="11" height="60" rx="5.5" fill="url(#waveGrad)" class="wbar wbar-2" />
+        <rect x="-5.5" y="-35" width="11" height="70" rx="5.5" fill="url(#waveGrad)" class="wbar wbar-3" />
+        <rect x="15" y="-28" width="11" height="56" rx="5.5" fill="url(#waveGrad)" class="wbar wbar-4" />
+        <rect x="35" y="-20" width="11" height="40" rx="5.5" fill="url(#waveGrad)" class="wbar wbar-5" />
+      </g>
+
+      <!-- Subtle bottom indicator dots -->
+      <circle cx="823" cy="300" r="2.6" fill="#FF9DBB" opacity="0.7" />
+      <circle cx="835" cy="300" r="2.6" fill="#FFFFFF" opacity="0.35" />
+      <circle cx="847" cy="300" r="2.6" fill="#FFFFFF" opacity="0.35" />
+    </g>
+
+    <!-- ==================== ADORABLE ANIMATED MOCHI DUMPLING ==================== -->
+    <g transform="translate(17, 0)">
+    <g class="mochi-character" filter="url(#mochiShadow)">
+      <!-- Tiny swaying sakura sprout / ribbon leaf on head -->
+      <g class="sprout">
+        <path d="M808 62 C806 46 794 38 784 42 C790 52 798 58 808 62 Z" fill="#8CD7A4" />
+        <path d="M810 62 C814 44 827 37 836 44 C828 53 819 58 810 62 Z" fill="#FF89A8" />
+        <path d="M809 66 Q809 55 810 50" fill="none" stroke="#6EB986" stroke-width="2.4" stroke-linecap="round" />
+      </g>
+
+      <!-- Plump squishy Mochi dumpling body resting playfully on top of frame -->
+      <path
+        d="M750 132
+           C747 88 776 58 818 58
+           C860 58 889 88 886 132
+           C885 152 868 160 818 160
+           C768 160 751 152 750 132 Z"
+        fill="url(#mochiBody)"
+        stroke="#FFFFFF"
+        stroke-opacity="0.75"
+        stroke-width="2"
+      />
+
+      <!-- Glossy marshmallow highlight on top-left -->
+      <ellipse cx="786" cy="84" rx="18" ry="8.5" transform="rotate(-24 786 84)" fill="#FFFFFF" opacity="0.68" />
+      <circle cx="771" cy="97" r="3.6" fill="#FFFFFF" opacity="0.58" />
+
+      <!-- Soft rosy blush cheeks -->
+      <ellipse cx="776" cy="126" rx="13" ry="8.5" fill="#FF9AB4" opacity="0.72" filter="url(#cheekBlur)" />
+      <ellipse cx="860" cy="126" rx="13" ry="8.5" fill="#FF9AB4" opacity="0.72" filter="url(#cheekBlur)" />
+
+      <!-- Expressive blinking dark-espresso eyes with crisp sparkles -->
+      <g class="mochi-eyes">
+        <!-- Left eye -->
+        <ellipse cx="793" cy="112" rx="7.6" ry="8.6" fill="#3D2F37" />
+        <circle cx="790.4" cy="108.6" r="2.8" fill="#FFFFFF" />
+        <circle cx="795.6" cy="114.6" r="1.3" fill="#FFFFFF" opacity="0.85" />
+
+        <!-- Right eye -->
+        <ellipse cx="843" cy="112" rx="7.6" ry="8.6" fill="#3D2F37" />
+        <circle cx="840.4" cy="108.6" r="2.8" fill="#FFFFFF" />
+        <circle cx="845.6" cy="114.6" r="1.3" fill="#FFFFFF" opacity="0.85" />
+      </g>
+
+      <!-- Sweet little cat-like 'w' smile -->
+      <path
+        d="M808 122 Q813 128 818 122 Q823 128 828 122"
+        fill="none"
+        stroke="#5A424E"
+        stroke-width="2.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+
+      <!-- Cozy left paw resting on frame top -->
+      <ellipse cx="772" cy="157" rx="18" ry="11.5" transform="rotate(-8 772 157)" fill="url(#mochiPaw)" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1.5" />
+
+      <!-- Playful right paw waving hello! -->
+      <g class="paw-right">
+        <ellipse cx="888" cy="128" rx="16" ry="11" transform="rotate(-32 888 128)" fill="url(#mochiPaw)" stroke="#FFFFFF" stroke-opacity="0.75" stroke-width="1.5" />
+      </g>
+    </g>
+    </g>
+
+    <!-- ==================== FLOATING CUTE ACCENTS (TOP-RIGHT & LEFT) ==================== -->
+    <!-- Floating mini speech bubble "Hi~" -->
+    <g class="float-bubble" filter="url(#mochiShadow)">
+      <rect x="938" y="62" width="66" height="36" rx="18" fill="#FFFFFF" fill-opacity="0.96" stroke="#FFB8CD" stroke-width="1.6" />
+      <path d="M950 95 L941 105 L961 97 Z" fill="#FFFFFF" stroke="#FFB8CD" stroke-width="1.4" stroke-linejoin="round" />
+      <path d="M949 93 L962 95" stroke="#FFFFFF" stroke-width="3" />
+      <text x="971" y="85" text-anchor="middle" class="bubble-text">Hi~</text>
+    </g>
+
+    <!-- Floating pink heart (outer static position + inner CSS float) -->
+    <g transform="translate(1024, 118)">
+      <g class="float-heart">
+        <path
+          d="M0 6 C0 -2 -11 -4 -11 5 C-11 11 0 17 0 17 C0 17 11 11 11 5 C11 -4 0 -2 0 6 Z"
+          fill="#FF749B"
+        />
+      </g>
+    </g>
+
+    <!-- Twinkling 4-point star sparkles (outer static position + inner CSS twinkle) -->
+    <g transform="translate(724, 86)">
+      <g class="sparkle-a">
+        <path d="M0 -11 Q2 -2 11 0 Q2 2 0 11 Q-2 2 -11 0 Q-2 -2 0 -11 Z" fill="#FF85A6" />
+      </g>
+    </g>
+    <g transform="translate(1042, 74)">
+      <g class="sparkle-b">
+        <path d="M0 -8 Q1.5 -1.5 8 0 Q1.5 1.5 0 8 Q-1.5 1.5 -8 0 Q-1.5 -1.5 0 -8 Z" fill="#FFA6BE" />
+      </g>
+    </g>
+  </g>
+</svg>
