@@ -11,6 +11,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-blue?style=flat-square)](#-installation-releases)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-orange?style=flat-square&logo=tauri)](https://v2.tauri.app/)
 [![Agno](https://img.shields.io/badge/Agent-Agno-ff6b8b?style=flat-square)](https://github.com/agno-agi/agno)
+[![Code Review](https://img.shields.io/badge/Code%20Review-OpenCodeReview-ff6a00?style=flat-square)](https://github.com/alibaba/open-code-review)
 
 [简体中文](README.md) · English ｜ [Demo](#-demo) · [Features](#-features) · [Installation](#-installation-releases) · [Quick Start](#-quick-start) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
@@ -105,6 +106,7 @@ Build installers locally: `./scripts/build-install-run.sh` (macOS) or `pnpm --fi
 | Frontend & Rendering | React 19 + TypeScript + Vite + PixiJS 7 + Live2D Cubism 4/5                                         |
 | Agent Backend        | Python 3.12 (`uv`) + FastAPI + [Agno](https://github.com/agno-agi/agno)                             |
 | Protocol & Storage   | Local WebSocket + REST ([Protocol v0.1](docs/protocol/agent-events-v0.1.md)) · SQLite · OS Keychain |
+| Code Quality         | Reviewed with Alibaba open-source [OpenCodeReview](https://github.com/alibaba/open-code-review)     |
 
 > Pinned versions: Node `20.x` (`.nvmrc`), pnpm `10.8.1` (`packageManager`), Rust `1.97.1` (`rust-toolchain.toml`), Python `3.12` (`server/.python-version`), uv `≥0.12`.
 

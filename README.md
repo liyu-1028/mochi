@@ -11,6 +11,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-blue?style=flat-square)](#-安装与使用发行版)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-orange?style=flat-square&logo=tauri)](https://v2.tauri.app/)
 [![Agno](https://img.shields.io/badge/Agent-Agno-ff6b8b?style=flat-square)](https://github.com/agno-agi/agno)
+[![Code Review](https://img.shields.io/badge/Code%20Review-OpenCodeReview-ff6a00?style=flat-square)](https://github.com/alibaba/open-code-review)
 
 简体中文 · [English](README_EN.md) ｜ [效果演示](#-效果演示) · [核心特性](#-核心特性) · [安装使用](#-安装与使用发行版) · [快速开始](#-快速开始) · [更新日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
 
@@ -99,12 +100,13 @@ cd server && uv sync && cd .. # 安装 Python / Agno sidecar 依赖
 
 ## ⌨️ 技术栈与工具链
 
-| 层         | 选型                                                                                         |
-| ---------- | -------------------------------------------------------------------------------------------- |
-| 桌面壳     | Tauri v2（Rust 1.97.1）                                                                      |
-| 前端与渲染 | React 19 + TypeScript + Vite + PixiJS 7 + Live2D Cubism 4/5                                  |
-| Agent 后端 | Python 3.12（uv）+ FastAPI + [Agno](https://github.com/agno-agi/agno)                        |
-| 通信与存储 | 本地 WebSocket + REST（[协议 v0.1](docs/protocol/agent-events-v0.1.md)）· SQLite · OS 钥匙串 |
+| 层         | 选型                                                                                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------- |
+| 桌面壳     | Tauri v2（Rust 1.97.1）                                                                               |
+| 前端与渲染 | React 19 + TypeScript + Vite + PixiJS 7 + Live2D Cubism 4/5                                           |
+| Agent 后端 | Python 3.12（uv）+ FastAPI + [Agno](https://github.com/agno-agi/agno)                                 |
+| 通信与存储 | 本地 WebSocket + REST（[协议 v0.1](docs/protocol/agent-events-v0.1.md)）· SQLite · OS 钥匙串          |
+| 代码质量   | 使用阿里巴巴开源 [OpenCodeReview](https://github.com/alibaba/open-code-review) 进行代码审查与质量保障 |
 
 > 工具链版本锁定：Node `20.x`（`.nvmrc`）、pnpm `10.8.1`（`packageManager`）、Rust `1.97.1`（`rust-toolchain.toml`）、Python `3.12`（`server/.python-version`）、uv `≥0.12`。
 
