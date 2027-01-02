@@ -199,12 +199,14 @@ class AgentFactory:
         if profile_id not in self._config.model.profiles:
             return False, f"模型配置 {profile_id} 不存在"
         try:
-            adapter = self._model_runtime.adapter_for(profile_id)
+            model, target = self._model_runtime.model_for(profile_id)
         except (AgentError, ValueError) as exc:
             if isinstance(exc, ValueError):
                 return False, str(exc)
             return False, exc.payload.hint or exc.payload.message
-        return await adapter.ping()
+        from .model_factory import ping_model
+
+        return await ping_model(model, model_name=target.model, preset_id=target.preset_id)
 
     async def test_draft(
         self, target: ResolvedModelTarget, *, api_key: str | None = None

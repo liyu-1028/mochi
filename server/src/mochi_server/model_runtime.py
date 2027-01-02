@@ -12,6 +12,8 @@ from .model_catalog import get_preset
 from .secrets import KeyStore
 
 if TYPE_CHECKING:
+    from agno.models.base import Model
+
     from .agent.adapters.langchain import LangChainAdapter
 
 
@@ -46,6 +48,17 @@ class ModelRuntime:
             context_window=profile.context_window,
         )
 
+    def model_for(
+        self, profile_id: str, *, temperature: float | None = None
+    ) -> tuple[Model, ResolvedModelTarget]:
+        from .agent.model_factory import build_agno_model
+
+        target = self.resolve(profile_id)
+        model = build_agno_model(
+            target.connection_id, target, self._key_store, temperature=temperature
+        )
+        return model, target
+
     def adapter_for(self, profile_id: str) -> LangChainAdapter:
         from .agent.adapters.langchain import LangChainAdapter
 
@@ -55,19 +68,19 @@ class ModelRuntime:
     async def probe(
         self, target: ResolvedModelTarget, *, api_key: str | None = None
     ) -> tuple[bool, str]:
-        from .agent.adapters.langchain import LangChainAdapter
         from .agent.errors import AgentError
+        from .agent.model_factory import build_agno_model, ping_model
 
         key_store: KeyStore | _DraftKeyStore = self._key_store
         if api_key:
             key_store = _DraftKeyStore(api_key)
         try:
-            adapter = LangChainAdapter(target.connection_id, target, key_store)
+            model = build_agno_model(target.connection_id, target, key_store)
         except (AgentError, ValueError) as exc:
             if isinstance(exc, AgentError):
                 return False, exc.payload.hint or exc.payload.message
             return False, str(exc)
-        return await adapter.ping()
+        return await ping_model(model, model_name=target.model, preset_id=target.preset_id)
 
 
 class _DraftKeyStore:

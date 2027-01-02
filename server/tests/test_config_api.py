@@ -106,12 +106,12 @@ def test_model_presets_expose_friendly_defaults(client):
 
 
 def test_configure_profile_tests_then_stores_key(client, monkeypatch):
-    from mochi_server.agent import LangChainAdapter
+    from mochi_server.agent import model_factory
 
-    async def fake_ping(self):
+    async def fake_ping(model, *, model_name, preset_id="custom"):
         return True, "连接成功"
 
-    monkeypatch.setattr(LangChainAdapter, "ping", fake_ping)
+    monkeypatch.setattr(model_factory, "ping_model", fake_ping)
     resp = client.post(
         "/config/model-profiles/configure",
         json=_configure_payload(),
@@ -133,12 +133,12 @@ def test_configure_profile_tests_then_stores_key(client, monkeypatch):
 
 
 def test_configure_failure_does_not_persist_key_or_config(client, monkeypatch):
-    from mochi_server.agent import LangChainAdapter
+    from mochi_server.agent import model_factory
 
-    async def fake_ping(self):
+    async def fake_ping(model, *, model_name, preset_id="custom"):
         return False, "模型不存在"
 
-    monkeypatch.setattr(LangChainAdapter, "ping", fake_ping)
+    monkeypatch.setattr(model_factory, "ping_model", fake_ping)
     resp = client.post(
         "/config/model-profiles/configure",
         json=_configure_payload(),
@@ -157,15 +157,15 @@ def test_configure_invalid_id(client):
 
 
 def test_edit_profile_reuses_existing_key(client, monkeypatch):
-    from mochi_server.agent import LangChainAdapter
+    from mochi_server.agent import model_factory
 
     captured = {}
 
-    async def fake_ping(self):
-        captured["key"] = self._model.openai_api_key.get_secret_value()
+    async def fake_ping(model, *, model_name, preset_id="custom"):
+        captured["key"] = model.api_key
         return True, "连接成功"
 
-    monkeypatch.setattr(LangChainAdapter, "ping", fake_ping)
+    monkeypatch.setattr(model_factory, "ping_model", fake_ping)
     resp = client.post(
         "/config/model-profiles/configure",
         json={
@@ -185,12 +185,12 @@ def test_edit_profile_reuses_existing_key(client, monkeypatch):
 
 
 def test_add_second_profile_reuses_one_connection_and_key(client, monkeypatch):
-    from mochi_server.agent import LangChainAdapter
+    from mochi_server.agent import model_factory
 
-    async def fake_ping(self):
+    async def fake_ping(model, *, model_name, preset_id="custom"):
         return True, "连接成功"
 
-    monkeypatch.setattr(LangChainAdapter, "ping", fake_ping)
+    monkeypatch.setattr(model_factory, "ping_model", fake_ping)
     resp = client.post(
         "/config/model-profiles/configure",
         json={
@@ -216,15 +216,15 @@ def test_add_second_profile_reuses_one_connection_and_key(client, monkeypatch):
 
 
 def test_config_save_failure_restores_previous_key(client, monkeypatch):
-    from mochi_server.agent import LangChainAdapter
+    from mochi_server.agent import model_factory
 
-    async def fake_ping(self):
+    async def fake_ping(model, *, model_name, preset_id="custom"):
         return True, "连接成功"
 
     def fail_save(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(LangChainAdapter, "ping", fake_ping)
+    monkeypatch.setattr(model_factory, "ping_model", fake_ping)
     monkeypatch.setattr("mochi_server.api.config_routes.save_config", fail_save)
     resp = client.post(
         "/config/model-profiles/configure",
@@ -475,12 +475,12 @@ def test_connectivity_unknown_profile(client):
 
 
 def test_connectivity_uses_adapter_ping(client, monkeypatch):
-    from mochi_server.agent import LangChainAdapter
+    from mochi_server.agent import model_factory
 
-    async def fake_ping(self):
+    async def fake_ping(model, *, model_name, preset_id="custom"):
         return True, "连接成功"
 
-    monkeypatch.setattr(LangChainAdapter, "ping", fake_ping)
+    monkeypatch.setattr(model_factory, "ping_model", fake_ping)
     resp = client.post("/config/model-profiles/cloud/test")
     assert resp.json() == {"ok": True, "hint": "连接成功"}
 
