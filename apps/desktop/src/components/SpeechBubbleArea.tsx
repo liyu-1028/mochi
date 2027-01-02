@@ -3,7 +3,7 @@
  *
  * 视觉与布局契约：
  * - 气泡不再挤压在角色窗口缝隙内，而是由 App 同步单侧拓宽透明侧翼
- *   （BUBBLE_WING_WIDTH = 256px），角色列原地不动，空白区完全鼠标穿透；
+ *   （BUBBLE_WING_WIDTH = 200px），角色列原地不动，空白区完全鼠标穿透；
  * - 主视图聚焦展示最新一条回复，配弯曲 SVG 漫画尾指向 Mochi 嘴角/脸颊高度，
  *   不再把灰色的上一条卡片压在角色肩头（如有上一条，在头栏提供轻量「上一句」折叠查看）；
  * - 自动识别句首/句尾简短舞台动作注记（如 `(微笑)` / `（挥手）`）转为温柔动作提示，
@@ -49,13 +49,14 @@ export interface ParsedBubbleContent {
   body: string;
 }
 
-const LEADING_NOTE_RE = /^\s*[（(]([^（）()\n]{1,12})[）)]\s*/;
-const TRAILING_NOTE_RE = /\s*[（(]([^（）()\n]{1,12})[）)]\s*$/;
-const TECHNICAL_NOTE_RE = /[/:=@#{}[\]<>$\\`]|https?|www\.|^\d+(?:\.\d+)?$/;
+const LEADING_NOTE_RE = /^\s*[（(]([^（）()\n]{1,6})[）)]\s*/;
+const TRAILING_NOTE_RE = /\s*[（(]([^（）()\n]{1,6})[）)]\s*$/;
+const TECHNICAL_NOTE_RE = /[/:=@#{}[\]<>$\\`：，。！？、；]|https?|www\.|^\d+(?:\.\d+)?$/;
 
 function isStageNoteCandidate(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 12) return false;
+  // 舞台动作注记通常极短（≤6 字，如「微笑」「轻轻挥手」）；更长或带句读标点一律保留在正文
+  if (!trimmed || trimmed.length > 6) return false;
   if (TECHNICAL_NOTE_RE.test(trimmed)) return false;
   return true;
 }
@@ -186,6 +187,7 @@ export function SpeechBubbleArea({
       exitTimerRef.current = null;
       setMounted(false);
       setExiting(false);
+      setHovered(false);
       onVisibleChange?.(false);
     }, EXIT_ANIMATION_MS);
     return () => {
@@ -212,7 +214,11 @@ export function SpeechBubbleArea({
           prev={prev}
           showPrev={showPrev}
           onTogglePrev={() => setShowPrev((v) => !v)}
-          onDismiss={() => setHidden(true)}
+          onDismiss={() => {
+            // 关闭时同步清零 hover：节点卸载时 WebView 不会补发 mouseleave，防后续气泡永久不自动隐藏
+            setHovered(false);
+            setHidden(true);
+          }}
           emotion={emotion}
         />
       ) : null}
@@ -266,7 +272,6 @@ export function QuickAskBar({
   onQuickReply?: (text: string) => void;
 }) {
   const pending = useConversation((s) => s.pendingIntent);
-  const clearPendingIntent = useConversation((s) => s.clearPendingIntent);
   const contextual = onQuickReply ? getContextualQuickReplies(pending) : [];
   const showIntentActions = shouldShowQuickBar(pending);
   if (pending === null || (!showIntentActions && contextual.length === 0)) return null;
@@ -278,7 +283,7 @@ export function QuickAskBar({
           type="button"
           className="bubble-quick__btn bubble-quick__btn--primary"
           onClick={() => {
-            clearPendingIntent();
+            // 发送成功后由 sendText -> addUserMessage 自动清空 pendingIntent；断线失败时保留以便重试
             onQuickReply?.(chip.text);
           }}
         >

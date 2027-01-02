@@ -26,6 +26,8 @@ import {
   consumePendingWorkCare,
   getBodyStateSnapshot,
   notifyUserChat,
+  requeuePendingReunion,
+  requeuePendingWorkCare,
   subscribeReunion,
   subscribeWorkCare,
 } from "../brain/lifeformBridge";
@@ -147,14 +149,14 @@ export function useMochiConnection(url: string) {
     [],
   );
 
-  /** 陪伴信号上报（M-D）：idle/focus 等环境事实 → 服务端注意力引擎裁决 */
+  /** 陪伴信号上报（M-D）：idle/focus 等环境事实 → 服务端注意力引擎裁决；返回是否实际写入 WS */
   const sendSignal = useCallback(
     (
       kind: SignalKind,
       salience: SignalSalience,
       payload: Record<string, unknown>,
       opts?: { dedupeKey?: string; notBefore?: number; expiresAt?: number },
-    ): void => {
+    ): boolean => {
       const data: CompanionSignalData = {
         signalId: crypto.randomUUID(),
         kind,
@@ -163,13 +165,15 @@ export function useMochiConnection(url: string) {
         payload,
         ...opts,
       };
+      const sent =
+        clientRef.current?.send(createCommand(COMMAND_TYPES.CompanionSignal, data)) ?? false;
       // dev 反馈：控制台注入信号时可见确认（GUI 实测/手工验证用）
-      if (import.meta.env.DEV) {
+      if (import.meta.env.DEV && sent) {
         console.info(
           `[mochi] companion.signal 已发送 kind=${kind} signalId=${data.signalId.slice(0, 8)}`,
         );
       }
-      clientRef.current?.send(createCommand(COMMAND_TYPES.CompanionSignal, data));
+      return sent;
     },
     [],
   );
@@ -199,11 +203,11 @@ export function useMochiConnection(url: string) {
   useFocusGuard(status === "connected", reportFocus);
   useAttentionSignals(sendSignal);
 
-  // 阶段 I1 重逢问候：WS 握手就绪时或合盖唤醒瞬间发送 reunion 信号，由服务端 LLM 生成自然问候
+  // 阶段 I1 重逢问候：WS 握手就绪时或合盖唤醒瞬间发送 reunion 信号；若重连临界发包失败则静默放回槽等待下次连上
   const dispatchReunion = useCallback(
-    (evt: ReunionEvent | null) => {
-      if (!evt || useConversation.getState().status !== "connected") return;
-      sendSignal("reunion", evt.tier === "full" ? 2 : 1, toReunionSignalPayload(evt), {
+    (evt: ReunionEvent | null): boolean => {
+      if (!evt || useConversation.getState().status !== "connected") return false;
+      return sendSignal("reunion", evt.tier === "full" ? 2 : 1, toReunionSignalPayload(evt), {
         dedupeKey: `reunion:${evt.tier}`,
         expiresAt: evt.returnedAtMs + REUNION_PENDING_TTL_MS,
       });
@@ -211,23 +215,23 @@ export function useMochiConnection(url: string) {
     [sendSignal],
   );
   useEffect(() => {
-    if (status === "connected") {
-      dispatchReunion(consumePendingReunion());
-    }
+    if (status !== "connected") return;
+    const evt = consumePendingReunion();
+    if (evt && !dispatchReunion(evt)) requeuePendingReunion(evt);
   }, [status, dispatchReunion]);
   useEffect(() => {
     return subscribeReunion(() => {
-      if (useConversation.getState().status === "connected") {
-        dispatchReunion(consumePendingReunion());
-      }
+      if (useConversation.getState().status !== "connected") return;
+      const evt = consumePendingReunion();
+      if (evt && !dispatchReunion(evt)) requeuePendingReunion(evt);
     });
   }, [dispatchReunion]);
 
-  // 阶段 I2 工作强度关怀：仅在自然停顿呼吸点触发，由服务端 LLM 生成自然关怀
+  // 阶段 I2 工作强度关怀：仅在自然停顿呼吸点触发，发包失败静默放回暂存槽防重连丢事件
   const dispatchWorkCare = useCallback(
-    (evt: WorkCareEvent | null) => {
-      if (!evt || useConversation.getState().status !== "connected") return;
-      sendSignal("work_care", 1, toWorkCareSignalPayload(evt), {
+    (evt: WorkCareEvent | null): boolean => {
+      if (!evt || useConversation.getState().status !== "connected") return false;
+      return sendSignal("work_care", 1, toWorkCareSignalPayload(evt), {
         dedupeKey: evt.dedupeKey,
         expiresAt: evt.occurredAtMs + WORK_CARE_PENDING_TTL_MS,
       });
@@ -235,15 +239,15 @@ export function useMochiConnection(url: string) {
     [sendSignal],
   );
   useEffect(() => {
-    if (status === "connected") {
-      dispatchWorkCare(consumePendingWorkCare());
-    }
+    if (status !== "connected") return;
+    const evt = consumePendingWorkCare();
+    if (evt && !dispatchWorkCare(evt)) requeuePendingWorkCare(evt);
   }, [status, dispatchWorkCare]);
   useEffect(() => {
     return subscribeWorkCare(() => {
-      if (useConversation.getState().status === "connected") {
-        dispatchWorkCare(consumePendingWorkCare());
-      }
+      if (useConversation.getState().status !== "connected") return;
+      const evt = consumePendingWorkCare();
+      if (evt && !dispatchWorkCare(evt)) requeuePendingWorkCare(evt);
     });
   }, [dispatchWorkCare]);
 

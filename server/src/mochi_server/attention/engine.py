@@ -164,6 +164,21 @@ class AttentionEngine:
         if dedupe_key:
             self._state.topic_unresponded.pop(dedupe_key, None)
 
+    def should_emit_silent_cue(self, signal: Signal) -> bool:
+        """无真实 LLM（trial 模式）下的只读无声动作判定：
+        校验过期、专注保护、勿扰时段与信号阈值分类，绝不消耗开口预算或主题冷却。
+        """
+        now = self._clock()
+        if signal.expires_at is not None and signal.expires_at <= now:
+            return False
+        if self._state.focus_guard:
+            return False
+        if self._settings.quiet_hours is not None and _quiet_hours_match(
+            now, self._settings.quiet_hours
+        ):
+            return False
+        return self._classify(signal).kind != "silent"
+
     # ------------------------------------------------------------------
     # 信号入口
     # ------------------------------------------------------------------
@@ -482,6 +497,7 @@ class AttentionEngine:
                 "browser": "浏览器",
                 "chat": "聊天沟通软件",
                 "media": "影音内容",
+                "meeting": "会议软件",
             }.get(app_cat, "电脑前")
             intensity = _sanitize_signal_str(payload.get("intensity"), 16)
             intensity_word = {

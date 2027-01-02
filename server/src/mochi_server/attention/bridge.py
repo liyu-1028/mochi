@@ -67,6 +67,7 @@ class CompanionCoordinator:
         run_id_gen: Callable[[], str] | None = None,
         ask_expiry_checker: bool = True,
         llm_available: Callable[[], bool] | None = None,
+        allow_tool_signals: bool = True,
     ) -> None:
         self._engine = engine
         self._manager = manager
@@ -76,8 +77,10 @@ class CompanionCoordinator:
         self._run_id_gen = run_id_gen or (lambda: f"r-{uuid.uuid4().hex[:12]}")
         # ask 过期巡检：expiry_checker=False 关闭（测试用），生产由 ready 巡检驱动
         self._ask_expiry_checker = ask_expiry_checker
-        # 是否已接通真实 LLM：未接通（trial）时重逢仅做无声肢体挥手，绝不输出模板兜底文案
+        # 是否已接通真实 LLM：未接通（trial）时重逢/工作关怀仅做无声动作，绝不输出模板兜底文案
         self._llm_available = llm_available
+        # attention=off 受限模式下关闭服务端工具事件源，仅放行 reunion/work_care
+        self._allow_tool_signals = allow_tool_signals
         # 已下发 companion.intent 的 intentId → 到期时刻（无声过期巡检）
         self._asks: dict[str, tuple[str | None, int]] = {}
         # 同类工具连续失败计数（D3：服务端 tool_failed 信号源）
@@ -100,6 +103,17 @@ class CompanionCoordinator:
             expires_at=data.expires_at,
             payload=data.payload,
         )
+        # 未接通真实 LLM（trial 模式）的 reunion/work_care 提前分流：
+        # 绝不进引擎消耗 hourly/daily 预算与主题冷却，仅在合规时做无声肢体动作
+        if (
+            data.kind in ("reunion", "work_care")
+            and self._llm_available is not None
+            and not self._llm_available()
+        ):
+            if self._engine.should_emit_silent_cue(signal):
+                action = "wave" if data.kind == "reunion" else "comfort"
+                await self._emit_proactive_action(action)
+            return
         for intent in self._engine.submit(signal):
             await self._execute(intent)
 
@@ -131,6 +145,8 @@ class CompanionCoordinator:
           单次失败由前端 worried 反射兜底，M-B 既有路径）。
         信号在 run 内到达 → 引擎挂起到 run 结束（自然停顿点）再投。
         """
+        if not self._allow_tool_signals:
+            return
         now = _now_ms()
         if success:
             self._tool_failures.pop(tool_name, None)

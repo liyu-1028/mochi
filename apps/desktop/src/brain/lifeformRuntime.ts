@@ -62,6 +62,8 @@ const SAVE_THROTTLE_MS = 8000;
 const POKE_WINDOW_MS = 12_000;
 const ANNOYED_REFUSAL_MS = 45_000;
 const HIGHLIGHT_TTL_MS = 5 * 60_000;
+/** 同一唤醒周期内的去重防抖窗：防止原生 wake 事件与墙钟跃迁兜底并发双重问候 */
+const WAKE_DEDUPE_WINDOW_MS = 30_000;
 
 export class LifeformRuntime {
   private readonly store: SelfStateClient;
@@ -77,6 +79,9 @@ export class LifeformRuntime {
 
   private hydrated = false;
   private hydratePromise: Promise<HydrateResult> | null = null;
+  private wakeInFlight: Promise<ReunionEvent | null> | null = null;
+  private lastWakeHandledAtMs = 0;
+  private lastWakeDepartedAtMs: number | null = null;
   private dirty = false;
   private lastSavedAt = 0;
   private eventSeq = 0;
@@ -180,8 +185,9 @@ export class LifeformRuntime {
     }
   }
 
-  /** 系统即将合盖/睡眠：立即落盘精确离开时刻，保证休眠中掉电也不丢重逢基准。 */
+  /** 系统即将合盖/睡眠：等待水合完成并立即落盘精确离开时刻，保证休眠中掉电也不丢重逢基准。 */
   async onSystemSleep(nowMs = this.nowFn()): Promise<void> {
+    await this.ensureHydratedIfStarted();
     if (!this.hydrated) return;
     this.state.lastSeenAtMs = nowMs;
     this.state.updatedAtMs = nowMs;
@@ -189,35 +195,78 @@ export class LifeformRuntime {
     await this.flushSave(nowMs, true);
   }
 
-  /** 系统合盖唤醒或用户长时间离开桌面后归来：推进离线经历并评估是否触发重逢问候。 */
+  /** 系统合盖唤醒或用户长时间离开桌面后归来：单飞去重 + 推进离线经历并评估是否触发重逢问候。 */
   async onSystemWake(
     departedAtMs: number,
     returnedAtMs = this.nowFn(),
     trigger: ReunionTrigger = "system_wake",
+    opts: { force?: boolean } = {},
+  ): Promise<ReunionEvent | null> {
+    if (!opts.force) {
+      if (this.wakeInFlight) return null;
+      if (
+        this.lastWakeHandledAtMs > 0 &&
+        Math.abs(returnedAtMs - this.lastWakeHandledAtMs) < WAKE_DEDUPE_WINDOW_MS
+      ) {
+        return null;
+      }
+      if (
+        this.lastWakeDepartedAtMs !== null &&
+        Math.abs(departedAtMs - this.lastWakeDepartedAtMs) < WAKE_DEDUPE_WINDOW_MS
+      ) {
+        return null;
+      }
+    }
+    const run = this.executeSystemWake(departedAtMs, returnedAtMs, trigger);
+    this.wakeInFlight = run;
+    try {
+      const evt = await run;
+      if (evt) {
+        this.lastWakeHandledAtMs = returnedAtMs;
+        this.lastWakeDepartedAtMs = departedAtMs;
+      }
+      return evt;
+    } finally {
+      if (this.wakeInFlight === run) this.wakeInFlight = null;
+    }
+  }
+
+  private async executeSystemWake(
+    departedAtMs: number,
+    returnedAtMs: number,
+    trigger: ReunionTrigger,
   ): Promise<ReunionEvent | null> {
     await this.ensureHydratedIfStarted();
     if (!this.hydrated) return null;
     const lastActivity = MVL_BEHAVIORS[this.machine.behavior].activityWord;
-    const sim = simulateOfflinePeriod(
-      { ...this.state, lastSeenAtMs: departedAtMs },
-      returnedAtMs,
-      this.state.sessionCount + 1,
-    );
-    this.state = sim.state;
-    if (sim.summary) {
-      this.offlineSummary = sim.summary;
-      this.offlineSummaryDelivered = false;
+    let offlineSummaryForReunion: string | null = this.offlineSummary;
+    // 仅进程真正被挂起（合盖休眠）时才补跑离线模拟；
+    // “离开桌面（return_from_away）”期间 1 Hz 决策循环一直在运行，重跑会双计精力与读书进度
+    if (trigger !== "return_from_away") {
+      const sim = simulateOfflinePeriod(
+        { ...this.state, lastSeenAtMs: departedAtMs },
+        returnedAtMs,
+        this.state.sessionCount + 1,
+      );
+      this.state = sim.state;
+      if (sim.summary) {
+        this.offlineSummary = sim.summary;
+        this.offlineSummaryDelivered = false;
+        offlineSummaryForReunion = sim.summary;
+      }
+      const eff = resolveEffectiveParams(this.state.personality);
+      this.emotionField = new EmotionField(eff, this.state.mood.slow);
+      this.lastEmotion = this.emotionField.sample();
+    } else {
+      offlineSummaryForReunion = null;
     }
-    const eff = resolveEffectiveParams(this.state.personality);
-    this.emotionField = new EmotionField(eff, this.state.mood.slow);
-    this.lastEmotion = this.emotionField.sample();
 
     const reunion = evaluateReunion({
       departedAtMs,
       returnedAtMs,
       trigger,
       relationTier: relationTierWord(this.state.relation),
-      offlineSummary: sim.summary ?? this.offlineSummary,
+      offlineSummary: offlineSummaryForReunion,
       lastActivity,
     });
     if (reunion) {

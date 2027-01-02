@@ -86,6 +86,13 @@ export function consumePendingReunion(nowMs = Date.now()): ReunionEvent | null {
   return { ...evt };
 }
 
+/** 发送失败时静默放回暂存槽（不触发订阅回调防递归），等待下次连接就绪再消费。 */
+export function requeuePendingReunion(event: ReunionEvent): void {
+  if (!pendingReunion) {
+    pendingReunion = { ...event };
+  }
+}
+
 export function subscribeReunion(listener: ReunionListener): () => void {
   reunionListeners.add(listener);
   return () => {
@@ -113,6 +120,13 @@ export function consumePendingWorkCare(nowMs = Date.now()): WorkCareEvent | null
   if (!evt) return null;
   if (nowMs - evt.occurredAtMs > WORK_CARE_PENDING_TTL_MS) return null;
   return { ...evt };
+}
+
+/** 发送失败时静默放回暂存槽（不触发订阅回调防递归），等待下次连接就绪再消费。 */
+export function requeuePendingWorkCare(event: WorkCareEvent): void {
+  if (!pendingWorkCare) {
+    pendingWorkCare = { ...event };
+  }
 }
 
 export function subscribeWorkCare(listener: WorkCareListener): () => void {

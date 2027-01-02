@@ -142,3 +142,73 @@ def test_trim_proactive_history_collapses_consecutive_assistant_monologues() -> 
         ("user", "你好"),
         ("assistant", "独白 3"),
     ]
+
+
+def test_restricted_coordinator_blocks_tool_signals_when_attention_off() -> None:
+    """P0-1 回归：attention=off 创建的受限协调器绝不放开工具失败/长任务庆祝主动管线。"""
+    sent_frames: list[dict[str, Any]] = []
+    started_runs: list[Any] = []
+
+    class FakeManager:
+        async def start_proactive_run(self, start: Any) -> None:
+            started_runs.append(start)
+
+    async def fake_send(frame: dict[str, Any]) -> None:
+        sent_frames.append(frame)
+
+    engine = AttentionEngine(AttentionSettings(), clock=lambda: 50_000_000)
+    coordinator = CompanionCoordinator(
+        engine,
+        FakeManager(),  # type: ignore[arg-type]
+        fake_send,
+        ask_expiry_checker=False,
+        allow_tool_signals=False,
+    )
+
+    asyncio.run(coordinator.handle_tool_end("bash", success=True, duration_ms=120_000))
+    asyncio.run(coordinator.handle_tool_end("bash", success=False, duration_ms=1_000))
+    asyncio.run(coordinator.handle_tool_end("bash", success=False, duration_ms=1_000))
+    assert started_runs == []
+    assert sent_frames == []
+
+
+def test_trial_silent_cues_do_not_consume_speech_budget() -> None:
+    """P1-3 回归：trial 无 LLM 时多次无声挥手不消耗 hourly_budget，也不受预算阻断。"""
+    sent_frames: list[dict[str, Any]] = []
+    started_runs: list[Any] = []
+
+    class FakeManager:
+        async def start_proactive_run(self, start: Any) -> None:
+            started_runs.append(start)
+
+    async def fake_send(frame: dict[str, Any]) -> None:
+        sent_frames.append(frame)
+
+    llm_ready = [False]
+    engine = AttentionEngine(AttentionSettings(hourly_budget=2), clock=lambda: 60_000_000)
+    coordinator = CompanionCoordinator(
+        engine,
+        FakeManager(),  # type: ignore[arg-type]
+        fake_send,
+        ask_expiry_checker=False,
+        llm_available=lambda: llm_ready[0],
+    )
+
+    sig = CompanionSignalData(
+        signal_id="sig-trial",
+        kind="reunion",
+        occurred_at=60_000_000,
+        salience=1,
+        payload={"awayMs": 30 * 60_000, "trigger": "system_wake"},
+    )
+    for _ in range(4):
+        asyncio.run(coordinator.handle_signal(sig))
+    # 4 次均正常挥手且不起 run、不消耗小时预算
+    assert len(sent_frames) == 4
+    assert all(f["type"] == "character.cue" for f in sent_frames)
+    assert started_runs == []
+
+    # 切回真实 LLM 后依然有完整小时预算可正常开口
+    llm_ready[0] = True
+    asyncio.run(coordinator.handle_signal(sig))
+    assert len(started_runs) == 1

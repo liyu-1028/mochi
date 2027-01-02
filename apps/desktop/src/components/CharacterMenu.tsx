@@ -70,13 +70,11 @@ if (import.meta.env.DEV) {
 
 export const MENU_WIDTH = 164;
 export const MENU_ITEM_HEIGHT = 34;
+/** 对应 styles.css .character-menu 的 padding: 6px（上下合计 12px）与 border: 1px（上下合计 2px） */
 const MENU_PADDING_Y = 12;
+const MENU_BORDER_Y = 2;
+/** 对应 styles.css .character-menu__divider 的 height: 1px + margin: 4px 0 */
 const MENU_DIVIDER_HEIGHT = 9;
-
-export const MENU_HEIGHT =
-  MENU_ITEMS.length * MENU_ITEM_HEIGHT +
-  MENU_PADDING_Y +
-  MENU_ITEMS.filter((item) => item.dividerBefore).length * MENU_DIVIDER_HEIGHT;
 
 /** 列表菜单像素尺寸（clamp 定位估算用，与 CSS 列表高度一致）。 */
 export function getMenuSize(
@@ -86,12 +84,17 @@ export function getMenuSize(
   dividerCount = MENU_ITEMS.filter((item) => item.dividerBefore).length,
 ) {
   const naturalH =
-    itemCount * MENU_ITEM_HEIGHT + MENU_PADDING_Y + dividerCount * MENU_DIVIDER_HEIGHT;
+    itemCount * MENU_ITEM_HEIGHT +
+    MENU_PADDING_Y +
+    MENU_BORDER_Y +
+    dividerCount * MENU_DIVIDER_HEIGHT;
   return {
     width: Math.max(0, Math.min(MENU_WIDTH, winW - 16)),
     height: Math.max(0, Math.min(naturalH, winH - 16)),
   };
 }
+
+export const MENU_HEIGHT = getMenuSize(Infinity, Infinity).height;
 
 /** 纯函数：把光标坐标 clamp 到窗口内（含 pad 边距），防菜单溢出动态窗口。 */
 export function clampMenuPosition(
@@ -176,6 +179,7 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     switch (e.key) {
       case "Escape":
+      case "Tab":
         e.preventDefault();
         onClose();
         break;

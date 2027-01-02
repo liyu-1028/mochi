@@ -87,6 +87,8 @@ _EMOTION_INTENSITY = 0.75
 #: 配套前端气泡正文最大高度（styles.css .bubble__body）。
 #: cue 标记不受影响——解析器照常喂入，尾部动作标记照常触发。
 DEFAULT_MAX_REPLY_CHARS = 200
+#: 主动开口（重逢/工作关怀）置底提示词的长度口径上限，防宽泛对话限额覆盖「1 句简短招呼」
+_PROACTIVE_PROMPT_MAX_CHARS = 60
 #: 触发收口后允许继续吸收尾部 [[cue:...]] 的最大溢出冗余字符数，超出则立刻止损停流
 _TRUNCATE_DRAIN_GRACE_CHARS = 80
 #: 若到达字数上限时单句尚未结束，最多额外放行的句尾完结宽容字数（避免腰斩唯一一句话）
@@ -469,7 +471,12 @@ class LLMAgentService(AgentService):
             effective_system += cue_prompt_section(skin)
             if not proactive:
                 effective_system += POSE_PROMPT
-        length_req = reply_length_requirement(self._max_reply_chars)
+        effective_prompt_cap = (
+            min(self._max_reply_chars, _PROACTIVE_PROMPT_MAX_CHARS)
+            if proactive
+            else self._max_reply_chars
+        )
+        length_req = reply_length_requirement(effective_prompt_cap)
         # 用户背景不依赖关键词命中；按当前窗口预留最多 1/3 可用预算，
         # 字符数按每字符至多一个 token 保守限制，余量留给历史与回复。
         # proactive 的 ctx.text 是系统触发指令，继续跳过记忆检索。

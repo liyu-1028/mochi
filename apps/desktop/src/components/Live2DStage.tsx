@@ -218,6 +218,11 @@ export function Live2DStage({
 
     return () => {
       alive = false;
+      if (import.meta.env.DEV) {
+        const devWin = window as unknown as Record<string, unknown>;
+        delete devWin.__mochiTriggerReunion;
+        delete devWin.__mochiTriggerWorkCare;
+      }
       ro.disconnect();
       driverRef.current = null;
       driver.dispose();
@@ -271,11 +276,15 @@ export function Live2DStage({
     let cachedScreenAsleep: boolean | null = null;
     let companionPrefs: StagePrefs = loadStagePrefs();
 
-    const handleReunion = (reunion: ReunionEvent | null) => {
+    const handleReunion = (reunion: ReunionEvent | null, opts: { bypassFocus?: boolean } = {}) => {
       if (!alive || !reunion) return;
       workTracker.resetSession();
       rt.setUserWorkSummary(null);
-      if (!companionPrefs.reunionGreetingEnabled) {
+      const fg = focusGuard.getState();
+      if (
+        !companionPrefs.reunionGreetingEnabled ||
+        (!opts.bypassFocus && (fg.active || fg.protected))
+      ) {
         publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
         return;
       }
@@ -314,8 +323,8 @@ export function Live2DStage({
       ) => {
         const now = Date.now();
         const departed = now - Math.max(1, awayMinutes) * 60_000;
-        return rt.onSystemWake(departed, now, trigger).then((evt) => {
-          handleReunion(evt);
+        return rt.onSystemWake(departed, now, trigger, { force: true }).then((evt) => {
+          handleReunion(evt, { bypassFocus: true });
           return evt;
         });
       };
@@ -337,7 +346,7 @@ export function Live2DStage({
           appCategory: overrides.appCategory ?? "ide",
           localHour:
             overrides.localHour ?? (careType === "late_night_care" ? 1 : new Date(now).getHours()),
-          dedupeKey: careType === "late_night_care" ? "work_care:late_night" : "work_care:break",
+          dedupeKey: `dev:${careType}`,
         };
         publishPendingWorkCare(evt);
         return evt;
@@ -366,6 +375,7 @@ export function Live2DStage({
       let externalAudioPlaying: boolean | null = null;
       let windowCategory: string | null = null;
       let inputRateApm: number | null = null;
+      let sampleProtected = false;
       const focusState = focusGuard.getState();
       if (isTauri() && !document.hidden && !focusState.protected) {
         if (perms.systemIdle) {
@@ -376,6 +386,7 @@ export function Live2DStage({
             windowCategory: string | null;
             inputRateApm: number | null;
             audioPlaying: boolean | null;
+            protected?: boolean;
           }>("sample_perception", {
             query: {
               windowCategory: perms.windowCategory,
@@ -386,6 +397,7 @@ export function Live2DStage({
           windowCategory = sample?.windowCategory ?? null;
           inputRateApm = sample?.inputRateApm ?? null;
           externalAudioPlaying = sample?.audioPlaying ?? null;
+          sampleProtected = sample?.protected === true;
         }
         if (nowWall - lastScreenPollAtMs >= 10_000) {
           lastScreenPollAtMs = nowWall;
@@ -394,6 +406,9 @@ export function Live2DStage({
           );
           if (screenSample) cachedScreenAsleep = screenSample.screenAsleep;
         }
+      } else {
+        // 窗口隐藏或密码保护期间跳过采样时清空缓存，避免沿用陈旧息屏状态
+        cachedScreenAsleep = null;
       }
       if (!alive) return;
 
@@ -413,7 +428,10 @@ export function Live2DStage({
         }
       }
 
-      const focusedNow = focusGuard.getState().active;
+      const latestFocus = focusGuard.getState();
+      const focusedNow = latestFocus.active;
+      const workTelemetryAllowed =
+        companionPrefs.workCareEnabled || companionPrefs.lateNightCareEnabled;
       const workRes = workTracker.step({
         nowMs: nowWall,
         localHour: new Date(nowWall).getHours(),
@@ -421,13 +439,14 @@ export function Live2DStage({
         inputRateApm,
         windowCategory,
         screenAsleep: cachedScreenAsleep,
-        focusGuarded: focusedNow || focusState.protected,
+        focusGuarded: focusedNow || latestFocus.protected || sampleProtected,
         prefs: {
           workCareEnabled: companionPrefs.workCareEnabled,
           lateNightCareEnabled: companionPrefs.lateNightCareEnabled,
         },
       });
-      rt.setUserWorkSummary(workRes.snapshot.summary);
+      // 用户关闭全部工作关怀开关时，不向服务端/LLM 上报工作强度遥测摘要
+      rt.setUserWorkSummary(workTelemetryAllowed ? workRes.snapshot.summary : null);
       if (workRes.careEvent) {
         publishPendingWorkCare(workRes.careEvent);
       }
@@ -593,6 +612,11 @@ export function Live2DStage({
 
     return () => {
       alive = false;
+      if (import.meta.env.DEV) {
+        const devWin = window as unknown as Record<string, unknown>;
+        delete devWin.__mochiTriggerReunion;
+        delete devWin.__mochiTriggerWorkCare;
+      }
       window.clearInterval(timer);
       unsubChat();
       for (const un of unlisteners) un();
@@ -683,10 +707,15 @@ export function Live2DStage({
         mouthOpen = mouthRef.current.open;
       }
 
-      // 触发本地无延迟重逢肢体招呼（如 wave）
+      // 触发本地无延迟重逢肢体招呼（如 wave），同步触发模型内置 TapBody 动作组与服务端表现一致
       if (pendingLocalCueRef.current) {
-        cuePlayer.trigger(pendingLocalCueRef.current);
+        const localCue = pendingLocalCueRef.current;
         pendingLocalCueRef.current = null;
+        cuePlayer.trigger(localCue);
+        const hasTapBody = driver.modelCapabilities?.motionGroups.includes("TapBody") ?? false;
+        if (hasTapBody && MOTION_GROUP_CUES.has(localCue)) {
+          driver.playMotionGroup("TapBody");
+        }
       }
 
       // 排水服务端流式 [[cue:...]] 语义动作：遵守协议 §5.6 ttlMs 过期丢弃并逐条应用

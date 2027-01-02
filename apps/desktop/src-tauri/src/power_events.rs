@@ -109,9 +109,9 @@ pub fn start_monitor(app: AppHandle) {
                 unsafe { IOAllowPowerChange(ctx.root_port, message_argument as isize) };
             }
             K_IO_MESSAGE_SYSTEM_WILL_SLEEP => {
-                emit_lifecycle(&ctx.app, "sleep");
-                // 必须立即放行，绝不阻塞 macOS 合盖休眠
+                // 必须先立即放行，绝不阻塞 macOS 合盖休眠，再异步广播事件
                 unsafe { IOAllowPowerChange(ctx.root_port, message_argument as isize) };
+                emit_lifecycle(&ctx.app, "sleep");
             }
             K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON => {
                 emit_lifecycle(&ctx.app, "wake");

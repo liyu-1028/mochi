@@ -3,7 +3,9 @@ import { createMemorySelfStateClient } from "../api/selfStateClient";
 import {
   consumePendingReunion,
   publishPendingReunion,
+  requeuePendingReunion,
   resetLifeformBridge,
+  subscribeReunion,
 } from "./lifeformBridge";
 import { LifeformRuntime } from "./lifeformRuntime";
 import {
@@ -130,6 +132,43 @@ describe("阶段 I1：重逢打招呼判定与休眠唤醒生命周期", () => {
 
     publishPendingReunion(wakeReunion);
     expect(consumePendingReunion(wakeAt + REUNION_PENDING_TTL_MS + 1)).toBeNull();
+    resetLifeformBridge();
+  });
+
+  it("P0-2/P1-4 回归：onSystemWake 单飞去重、return_from_away 不重复离线模拟、requeue 不递归", async () => {
+    let clock = new Date(2027, 0, 2, 10, 0, 0).getTime();
+    const store = createMemorySelfStateClient(() => clock);
+    const rt = new LifeformRuntime({ store, now: () => clock, random: () => 0.4 });
+    await rt.hydrate();
+
+    // 1. 同一离开并发调用两次 onSystemWake（原生 wake + 墙钟兜底）仅触发一次
+    const departed = clock;
+    clock += 40 * 60_000;
+    const [r1, r2] = await Promise.all([
+      rt.onSystemWake(departed, clock, "system_wake"),
+      rt.onSystemWake(departed, clock + 500, "system_wake"),
+    ]);
+    expect([r1, r2].filter(Boolean)).toHaveLength(1);
+
+    // 2. return_from_away 进程未挂起：不重跑 simulateOfflinePeriod（精力不被双倍回满）
+    rt.currentState.needs.energy = 42;
+    const beforeEnergy = rt.currentState.needs.energy;
+    const awayDepart = clock + 2 * 60_000;
+    clock = awayDepart + 30 * 60_000;
+    const awayEvt = await rt.onSystemWake(awayDepart, clock, "return_from_away");
+    expect(awayEvt?.tier).toBe("brief");
+    expect(rt.currentState.needs.energy).toBe(beforeEnergy);
+
+    // 3. requeuePendingReunion 静默回填不触发订阅者防递归
+    resetLifeformBridge();
+    let listenerCalls = 0;
+    const unsub = subscribeReunion(() => {
+      listenerCalls += 1;
+    });
+    requeuePendingReunion(awayEvt!);
+    expect(listenerCalls).toBe(0);
+    expect(consumePendingReunion(clock + 1000)?.trigger).toBe("return_from_away");
+    unsub();
     resetLifeformBridge();
   });
 });

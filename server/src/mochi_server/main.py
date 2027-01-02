@@ -465,6 +465,7 @@ def create_app(
                                     session_id=session_id_param,
                                     ask_expiry_checker=True,
                                     llm_available=llm_ready_fn,
+                                    allow_tool_signals=False,
                                 )
                                 manager.attach_coordinator(reunion_coordinator)
                                 if pump_task is None:

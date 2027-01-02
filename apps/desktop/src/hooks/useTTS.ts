@@ -105,7 +105,6 @@ export async function speakText(
     if (!started) return "unavailable";
     useTTSState.setState({
       playing: true,
-      preparing: false,
       engine: result.engine,
       speechText: text,
       speechStartedAt: startedAt,
@@ -191,16 +190,24 @@ export function connectReplyPlayback(): () => void {
     controller = new AbortController();
     // 软超时只释放动作：慢合成随后仍可播放，但不重建已推进的文字时间轴。
     timer = setTimeout(() => showText(epoch), SPEECH_PREPARE_TIMEOUT_MS);
-    void speakText(reply.text, {}, controller.signal).then((outcome) => {
-      const current = currentReply(epoch);
-      if (!current) return;
-      clearPreparation();
-      if (outcome === "played" && current.mode === "waiting") {
-        useTTSState.setState({ reply: { ...current, mode: "audio" } });
-      } else if (outcome !== "played") {
+    void speakText(reply.text, {}, controller.signal)
+      .then((outcome) => {
+        const current = currentReply(epoch);
+        if (!current) {
+          clearPreparation();
+          return;
+        }
+        clearPreparation();
+        if (outcome === "played" && current.mode === "waiting") {
+          useTTSState.setState({ reply: { ...current, mode: "audio" } });
+        } else if (outcome !== "played") {
+          fallbackToText(epoch);
+        }
+      })
+      .catch(() => {
+        clearPreparation();
         fallbackToText(epoch);
-      }
-    });
+      });
   };
 
   const sync = (state: ConversationState, previous: ConversationState) => {

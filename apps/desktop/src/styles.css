@@ -71,6 +71,11 @@ body {
   padding-top: clamp(22px, calc(var(--bubble-top, 100px) - 32px), 78px);
   padding-bottom: 16px;
   pointer-events: none;
+  transition: opacity 0.08s ease-out;
+}
+
+.app__wing--settling {
+  opacity: 0;
 }
 
 .app--wing-none .app__wing {
@@ -507,13 +512,13 @@ body {
 }
 
 .bubble__prev-text {
-  max-height: 84px;
+  max-height: min(84px, max(48px, calc(100vh - 360px)));
   overflow-y: auto;
 }
 
-/* 正文容器：宽裕阅读行宽 + 隐形细滚动条（仅 hover 显现，告别粗灰滚动条） */
+/* 正文容器：宽裕阅读行宽 + 视口高度兜底防矮窗裁切 + 隐形细滚动条（仅 hover 显现） */
 .bubble__body {
-  max-height: 248px;
+  max-height: min(248px, max(120px, calc(100vh - 200px)));
   padding-bottom: 2px;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -625,7 +630,9 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .bubble,
   .bubbles--exiting .bubble,
-  .bubble__dots > span {
+  .bubbles--exiting .bubble-quick,
+  .bubble__dots > span,
+  .bubble-quick {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
@@ -1007,6 +1014,8 @@ body {
   display: flex;
   flex-direction: column;
   padding: 6px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   background: rgba(255, 252, 249, 0.96);
   border: 1px solid rgba(232, 211, 217, 0.86);
   border-radius: 14px;
@@ -1150,6 +1159,11 @@ body {
   justify-content: flex-end;
   align-self: flex-end;
   animation-name: bubble-bloom-left;
+}
+
+/* 退场时快捷接话胶囊与气泡同步淡出，避免 190ms 残留后突然消失 */
+.bubbles--exiting .bubble-quick {
+  animation: bubble-exit 0.18s ease-in forwards;
 }
 
 .bubble-quick__btn {

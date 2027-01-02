@@ -124,6 +124,7 @@ export default function App() {
     [hybridLayout, wingOpen, bubbleSide],
   );
   const prevWingRef = useRef<BubbleWingSide>("none");
+  const [settledWing, setSettledWing] = useState<BubbleWingSide>("none");
   const handleStageFallback = useCallback(() => setBaseLayout(FALLBACK_LAYOUT), []);
   const handleLive2DModelReady = useCallback(
     (modelWidth: number, modelHeight: number) =>
@@ -150,9 +151,21 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
+    let cancelled = false;
     const anchorX = resolveWingAnchorX(prevWingRef.current, layout.wing);
     prevWingRef.current = layout.wing;
-    void applyCharacterLayout(layout, anchorX).catch(() => undefined);
+    if (!IS_TAURI) {
+      setSettledWing(layout.wing);
+      return;
+    }
+    void applyCharacterLayout(layout, anchorX)
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setSettledWing(layout.wing);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [layout]);
 
   // 点击区域收敛：仅实际可见 UI 与角色本体命中区拦截鼠标，其余透明区域（含侧翼空白区）全部穿透到底层桌面
@@ -384,8 +397,11 @@ export default function App() {
         </div>
       </div>
 
-      {/* 方案 B 透明侧翼：仅承托对话气泡与工具活动卡，其余空白区域完全鼠标穿透 */}
-      <aside className={`app__wing app__wing--${bubbleSide}`} aria-label="Mochi 对话区">
+      {/* 方案 B 透明侧翼：仅承托对话气泡与工具活动卡，OS 窗口未扩完前保持透明防首帧裁切 */}
+      <aside
+        className={`app__wing app__wing--${bubbleSide}${layout.wing !== "none" && settledWing !== layout.wing ? " app__wing--settling" : ""}`}
+        aria-label="Mochi 对话区"
+      >
         <SpeechBubbleArea
           side={bubbleSide}
           onRespondIntent={respondIntent}

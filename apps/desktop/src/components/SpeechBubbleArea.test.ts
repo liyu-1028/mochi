@@ -94,14 +94,22 @@ describe("splitStageNotes", () => {
     });
   });
 
-  it("不误伤技术括号、长补充说明或纯动作文本", () => {
+  it("不误伤技术括号、长补充说明、含全角句读的注记或纯动作文本", () => {
     expect(splitStageNotes("访问地址 (https://example.com)")).toEqual({
       notes: [],
       body: "访问地址 (https://example.com)",
     });
-    expect(splitStageNotes("今天完成了很多事（这段括号说明超过十二个字符不应该提取）")).toEqual({
+    expect(splitStageNotes("（注：仅供参考）请按这个步骤执行")).toEqual({
       notes: [],
-      body: "今天完成了很多事（这段括号说明超过十二个字符不应该提取）",
+      body: "（注：仅供参考）请按这个步骤执行",
+    });
+    expect(splitStageNotes("(as requested) here is the plan")).toEqual({
+      notes: [],
+      body: "(as requested) here is the plan",
+    });
+    expect(splitStageNotes("今天完成了很多事（这段括号说明超过六字不应该提取）")).toEqual({
+      notes: [],
+      body: "今天完成了很多事（这段括号说明超过六字不应该提取）",
     });
     expect(splitStageNotes("（挥手）")).toEqual({
       notes: [],
