@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/mochi-hero.svg" width="100%" alt="Mochi — A living, breathing desktop AI companion" />
+<img src="docs/images/mochi-banner.svg" width="100%" alt="Mochi — A living, breathing desktop AI companion" />
 
 <br />
 
