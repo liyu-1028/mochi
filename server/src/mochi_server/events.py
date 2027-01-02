@@ -329,6 +329,7 @@ SIGNAL_KINDS = (
     "commitment_due",
     "context_summary",
     "intent_response",
+    "reunion",
 )
 
 #: 信号显著性 0~3（弱/普通/强，调研报告 §4.2）

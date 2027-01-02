@@ -104,6 +104,19 @@ export const FALLBACK_LAYOUT: CharacterLayout = {
 export const COMPANION_EXTRA_WIDTH = 44;
 export const COMPANION_EXTRA_HEIGHT = 20;
 
+/** 方案 B 侧翼漫画气泡展开时的透明画布单侧拓宽量（逻辑 px）：
+ *  气泡向角色列透明留白区探入紧贴人物脸颊，窗口外侧仅需扩宽 200px 即可完整容纳 248px 舒展气泡与投影。 */
+export const BUBBLE_WING_WIDTH = 200;
+
+export type BubbleWingSide = "none" | "left" | "right";
+export type HorizontalAnchor = "center" | "left" | "right";
+
+export interface WingedCharacterLayout extends CharacterLayout {
+  /** 角色列固定宽度（不含侧翼气泡宽），保证气泡开合时 Live2D 画布零尺寸抖动 */
+  charColW: number;
+  wing: BubbleWingSide;
+}
+
 export function computeHybridWindowLayout(
   base: CharacterLayout,
   mode: "ambient" | "companion",
@@ -116,6 +129,34 @@ export function computeHybridWindowLayout(
   };
 }
 
+/** 根据侧翼气泡是否展开，计算含透明气泡翼的窗口总宽与角色列宽。 */
+export function computeBubbleWingLayout(
+  base: CharacterLayout,
+  wing: BubbleWingSide,
+): WingedCharacterLayout {
+  return {
+    ...base,
+    charColW: base.winW,
+    winW: base.winW + (wing === "none" ? 0 : BUBBLE_WING_WIDTH),
+    wing,
+  };
+}
+
+/** 计算气泡侧翼向角色列内探入的净像素距离：
+ *  以「人物脸颊/发梢外缘」而非窗口或特写画框边框作为锚点，无论常驻全身还是特写展开，
+ *  气泡尾巴都紧贴在角色脸侧自然说话。 */
+export function computeBubbleWingOverlap(
+  layout: Pick<WingedCharacterLayout, "charW" | "charColW">,
+  mode: "ambient" | "companion",
+): number {
+  const baseHeadHalf = Math.max(42, Math.min(58, Math.round(layout.charW * 0.28)));
+  const headHalf = mode === "companion" ? Math.round(baseHeadHalf * 1.28) : baseHeadHalf;
+  // 12px 漫画尾巴宽 + 10px 贴脸呼吸间距
+  const anchorFromCenter = headHalf + 22;
+  const rawOverlap = Math.round(layout.charColW / 2) - anchorFromCenter;
+  return Math.max(16, Math.min(rawOverlap, Math.round(layout.charColW * 0.42)));
+}
+
 /** resize 时保持底边（角色脚底）屏幕位置不变；输入输出均为物理 px。 */
 export function anchorBottomY(currentY: number, oldOuterH: number, newOuterH: number): number {
   return currentY + (oldOuterH - newOuterH);
@@ -124,6 +165,21 @@ export function anchorBottomY(currentY: number, oldOuterH: number, newOuterH: nu
 /** resize 时保持水平中心线不动；输入输出均为物理 px。 */
 export function anchorCenterX(currentX: number, oldOuterW: number, newOuterW: number): number {
   return currentX + Math.round((oldOuterW - newOuterW) / 2);
+}
+
+/** resize 时保持右边不动（用于左侧透明气泡翼展开/收回，确保右侧角色像素零位移）。 */
+export function anchorRightX(currentX: number, oldOuterW: number, newOuterW: number): number {
+  return currentX + (oldOuterW - newOuterW);
+}
+
+/** 根据前后侧翼方向推导水平定锚策略，保证气泡开合时角色在屏幕上纹丝不动。 */
+export function resolveWingAnchorX(
+  prevWing: BubbleWingSide,
+  nextWing: BubbleWingSide,
+): HorizontalAnchor {
+  if (prevWing === "right" || nextWing === "right") return "left";
+  if (prevWing === "left" || nextWing === "left") return "right";
+  return "center";
 }
 
 export interface PhysicalWorkArea {

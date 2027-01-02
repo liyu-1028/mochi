@@ -66,6 +66,7 @@ class CompanionCoordinator:
         session_id: str = "default",
         run_id_gen: Callable[[], str] | None = None,
         ask_expiry_checker: bool = True,
+        llm_available: Callable[[], bool] | None = None,
     ) -> None:
         self._engine = engine
         self._manager = manager
@@ -75,6 +76,8 @@ class CompanionCoordinator:
         self._run_id_gen = run_id_gen or (lambda: f"r-{uuid.uuid4().hex[:12]}")
         # ask 过期巡检：expiry_checker=False 关闭（测试用），生产由 ready 巡检驱动
         self._ask_expiry_checker = ask_expiry_checker
+        # 是否已接通真实 LLM：未接通（trial）时重逢仅做无声肢体挥手，绝不输出模板兜底文案
+        self._llm_available = llm_available
         # 已下发 companion.intent 的 intentId → 到期时刻（无声过期巡检）
         self._asks: dict[str, tuple[str | None, int]] = {}
         # 同类工具连续失败计数（D3：服务端 tool_failed 信号源）
@@ -187,6 +190,12 @@ class CompanionCoordinator:
         if intent.kind not in ("speak_intent", "ask_intent") or not intent.action:
             logger.info("跳过不可执行的意图类型：%s", intent.kind)
             return
+        if intent.signal.kind == "reunion":
+            # 重逢瞬间先推无延迟挥手动作；若当前未接通真实 LLM，仅做无声挥手而不发模板短句
+            await self._emit_proactive_action("wave")
+            if self._llm_available is not None and not self._llm_available():
+                logger.info("未配置真实 LLM（trial 模式），重逢仅做 Live2D 挥手不发兜底文本")
+                return
         expires = intent.expires_at or (_now_ms() + self._engine.settings.ask_expires_ms)
         with contextlib.suppress(Exception):
             await self._send(
@@ -220,6 +229,9 @@ class CompanionCoordinator:
         """action_intent 执行：body 通道语义动作经 character.cue 直发前端。"""
         if not intent.action_id:
             return
+        await self._emit_proactive_action(intent.action_id)
+
+    async def _emit_proactive_action(self, action_id: str) -> None:
         with contextlib.suppress(Exception):
             await self._send(
                 make_frame(
@@ -228,7 +240,7 @@ class CompanionCoordinator:
                         cue_id=f"c-{uuid.uuid4().hex[:12]}",
                         run_id=None,
                         source="proactive",
-                        channels=CueChannels(body=CueBodyChannel(action_id=intent.action_id)),
+                        channels=CueChannels(body=CueBodyChannel(action_id=action_id)),
                         sync="immediate",
                         priority=_PROACTIVE_ACTION_PRIORITY,
                         interrupt_policy="replace",

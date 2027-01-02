@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   BUBBLE_HEADROOM,
   BUBBLE_HEAD_OVERLAP,
+  BUBBLE_WING_WIDTH,
   CHROME_HEIGHT,
   FALLBACK_LAYOUT,
   HEAD_GAP_RATIO,
@@ -16,12 +17,16 @@ import {
   VRM_TOP_HEADROOM_RATIO,
   anchorBottomY,
   anchorCenterX,
+  anchorRightX,
   clampWindowOriginToWorkArea,
   COMPANION_EXTRA_HEIGHT,
   COMPANION_EXTRA_WIDTH,
+  computeBubbleWingLayout,
+  computeBubbleWingOverlap,
   computeCharacterLayout,
   computeHybridWindowLayout,
   LOCOMOTION_AREA_RATIO,
+  resolveWingAnchorX,
 } from "./characterLayout";
 
 describe("computeCharacterLayout", () => {
@@ -140,5 +145,58 @@ describe("混合态窗口扩展与工作区越界钳制（L2）", () => {
     });
     expect(clamped.x).toBe(1920 - 364);
     expect(clamped.y).toBe(25);
+  });
+});
+
+describe("方案 B 侧翼气泡拓宽与角色零跳动锚定", () => {
+  it("气泡未展开时窗口宽等于角色列宽；展开左/右翼时仅拓宽 BUBBLE_WING_WIDTH", () => {
+    const base = computeCharacterLayout(1000, 1800, undefined, 0.36);
+    const closed = computeBubbleWingLayout(base, "none");
+    expect(closed.charColW).toBe(base.winW);
+    expect(closed.winW).toBe(base.winW);
+    expect(closed.wing).toBe("none");
+
+    const rightOpen = computeBubbleWingLayout(base, "right");
+    expect(rightOpen.charColW).toBe(base.winW);
+    expect(rightOpen.winW).toBe(base.winW + BUBBLE_WING_WIDTH);
+    expect(rightOpen.wing).toBe("right");
+
+    const leftOpen = computeBubbleWingLayout(base, "left");
+    expect(leftOpen.charColW).toBe(base.winW);
+    expect(leftOpen.winW).toBe(base.winW + BUBBLE_WING_WIDTH);
+    expect(leftOpen.wing).toBe("left");
+  });
+
+  it("anchorRightX 保持窗口右边不动（左侧翼展开/收回时右侧角色原地不动）", () => {
+    const expandedX = anchorRightX(1200, 320, 320 + BUBBLE_WING_WIDTH);
+    expect(expandedX + 320 + BUBBLE_WING_WIDTH).toBe(1200 + 320);
+    const collapsedX = anchorRightX(expandedX, 320 + BUBBLE_WING_WIDTH, 320);
+    expect(collapsedX).toBe(1200);
+  });
+
+  it("resolveWingAnchorX 按侧翼方向自动锁定角色所在一侧", () => {
+    expect(resolveWingAnchorX("none", "none")).toBe("center");
+    expect(resolveWingAnchorX("none", "right")).toBe("left");
+    expect(resolveWingAnchorX("right", "none")).toBe("left");
+    expect(resolveWingAnchorX("none", "left")).toBe("right");
+    expect(resolveWingAnchorX("left", "none")).toBe("right");
+  });
+
+  it("computeBubbleWingOverlap 无论常驻态还是特写态都把气泡锚定在人物脸颊外缘而非画框边框", () => {
+    const base = computeCharacterLayout(1000, 1800, undefined, 0.36);
+    const ambientWing = computeBubbleWingLayout(base, "right");
+    const companionWing = computeBubbleWingLayout(
+      computeHybridWindowLayout(base, "companion"),
+      "right",
+    );
+    const ambientOverlap = computeBubbleWingOverlap(ambientWing, "ambient");
+    const companionOverlap = computeBubbleWingOverlap(companionWing, "companion");
+
+    // 常驻态：320 宽角色列中线 160，探入 ~96px 让尾巴落在人物发梢旁 ~12px
+    expect(ambientOverlap).toBeGreaterThanOrEqual(88);
+    expect(ambientOverlap).toBeLessThanOrEqual(112);
+    // 特写态：同样紧贴放大后的人物脸颊旁，不退回画框外边框
+    expect(companionOverlap).toBeGreaterThanOrEqual(96);
+    expect(companionOverlap).toBeLessThanOrEqual(124);
   });
 });

@@ -20,7 +20,17 @@ import {
 import { useCallback, useEffect, useRef } from "react";
 import { useAttentionSignals } from "./useAttentionSignals";
 import { focusGuard, useFocusGuard } from "../brain/focusGuard";
-import { getBodyStateSnapshot, notifyUserChat } from "../brain/lifeformBridge";
+import {
+  consumePendingReunion,
+  getBodyStateSnapshot,
+  notifyUserChat,
+  subscribeReunion,
+} from "../brain/lifeformBridge";
+import {
+  REUNION_PENDING_TTL_MS,
+  toReunionSignalPayload,
+  type ReunionEvent,
+} from "../brain/reunion";
 import { sessionApi } from "../api/configClient";
 import { DEFAULT_SIDECAR_PORT, getRuntimePort } from "../api/sidecarRuntime";
 import { historyToMessages, useConversation } from "../store/conversation";
@@ -184,6 +194,30 @@ export function useMochiConnection(url: string) {
   );
   useFocusGuard(status === "connected", reportFocus);
   useAttentionSignals(sendSignal);
+
+  // 阶段 I1 重逢问候：WS 握手就绪时或合盖唤醒瞬间发送 reunion 信号，由服务端 LLM 生成自然问候
+  const dispatchReunion = useCallback(
+    (evt: ReunionEvent | null) => {
+      if (!evt || useConversation.getState().status !== "connected") return;
+      sendSignal("reunion", evt.tier === "full" ? 2 : 1, toReunionSignalPayload(evt), {
+        dedupeKey: `reunion:${evt.tier}`,
+        expiresAt: evt.returnedAtMs + REUNION_PENDING_TTL_MS,
+      });
+    },
+    [sendSignal],
+  );
+  useEffect(() => {
+    if (status === "connected") {
+      dispatchReunion(consumePendingReunion());
+    }
+  }, [status, dispatchReunion]);
+  useEffect(() => {
+    return subscribeReunion(() => {
+      if (useConversation.getState().status === "connected") {
+        dispatchReunion(consumePendingReunion());
+      }
+    });
+  }, [dispatchReunion]);
 
   // DEV 观测/驱动钩子（M-D GUI 实测用，沿用 __mochiDirector 先例）：
   // 信号必须走前端自身连接（事件只回给提交方连接），测试经此注入

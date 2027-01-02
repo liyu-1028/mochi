@@ -1,25 +1,18 @@
 /**
- * SpeechBubbleArea —— 角色头部侧向贴近的浮动对话气泡栈（屏上最多两条）。
+ * SpeechBubbleArea —— 方案 B 侧翼拓宽有机漫画对话气泡。
  *
- * 栈策略：[上一条回复的折叠预览] + [最新回复全文]，更早的回复不渲染
- * （历史回顾见 HistoryPanel）。上一条半透明、只显示前两行，点击展开全文
- * （bubble--prev/bubble--expanded）；尾三角只挂在最新一条（:last-child）。
- *
- * 生命周期（区域级状态；取代旧的每气泡自治——容器坍缩/扩张捕获光标时
- * hover 联动会让已隐藏的旧气泡幽灵重现，堆叠非常高）：
- * - 新回复到来（latest.id 变化）→ 整栈重新出现，上一条展开态重置为收起
- * - 阅读估算超时（computeHideDelay，随流式文本增长重置）→ 整栈一起隐藏
- * - 悬停气泡区 → 整栈显示并暂停计时；离开恢复计时
- * - 点击折叠预览 → 展开全文，计时按展开内容长度重算；再点 → 收回两行
- *
- * 位置：渲染在角色图层之上（z-index 高于画布）、屏幕空间更充足的头部一侧——
- * useBubbleSide 按窗口在屏幕的位置选边（屏幕左半→头右侧，屏幕右半→头
- * 左侧），尾三角水平指向头部，表示「Mochi 说的话」。容器放在 .app__stage
- * 之外，避免气泡点击误触发 Tauri 窗口拖动。
+ * 视觉与布局契约：
+ * - 气泡不再挤压在角色窗口缝隙内，而是由 App 同步单侧拓宽透明侧翼
+ *   （BUBBLE_WING_WIDTH = 256px），角色列原地不动，空白区完全鼠标穿透；
+ * - 主视图聚焦展示最新一条回复，配弯曲 SVG 漫画尾指向 Mochi 嘴角/脸颊高度，
+ *   不再把灰色的上一条卡片压在角色肩头（如有上一条，在头栏提供轻量「上一句」折叠查看）；
+ * - 自动识别句首/句尾简短舞台动作注记（如 `(微笑)` / `（挥手）`）转为温柔动作提示，
+ *   让正文像真实对话而非剧本台词；
+ * - 退场播放 180ms 平滑淡出后才通知 onVisibleChange(false) 收拢侧翼，杜绝闪烁与裁切。
  */
-import { type IntentDecision } from "@mochi/protocol";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useBubbleSide } from "../hooks/useBubbleSide";
+import { type Emotion, type IntentDecision } from "@mochi/protocol";
+import { useEffect, useRef, useState } from "react";
+import { useBubbleSide, type BubbleSide } from "../hooks/useBubbleSide";
 import { useConversation } from "../store/conversation";
 import type { ChatMessage } from "../store/conversation";
 import { MarkdownBody } from "./MarkdownBody";
@@ -48,61 +41,174 @@ export function pickBubbleStack(messages: ChatMessage[]): BubbleStack {
   };
 }
 
+export interface ParsedBubbleContent {
+  /** 从句首/句尾提取出的简短舞台动作注记（如「微笑」「挥手」），保留顺序且去重 */
+  notes: string[];
+  /** 去除首尾舞台注记后的纯对话正文；若提取后正文为空则原样回退 */
+  body: string;
+}
+
+const LEADING_NOTE_RE = /^\s*[（(]([^（）()\n]{1,12})[）)]\s*/;
+const TRAILING_NOTE_RE = /\s*[（(]([^（）()\n]{1,12})[）)]\s*$/;
+const TECHNICAL_NOTE_RE = /[/:=@#{}[\]<>$\\`]|https?|www\.|^\d+(?:\.\d+)?$/;
+
+function isStageNoteCandidate(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 12) return false;
+  if (TECHNICAL_NOTE_RE.test(trimmed)) return false;
+  return true;
+}
+
+/** 纯函数：拆分 LLM 回复首尾的简短动作括注（如 `(微笑) 嗨～（挥手）`），
+ *  中间正文与技术括号原封不动保留给 MarkdownBody。 */
+export function splitStageNotes(text: string): ParsedBubbleContent {
+  if (!text) return { notes: [], body: "" };
+  let rest = text;
+  const notes: string[] = [];
+
+  for (let i = 0; i < 3; i++) {
+    const m = rest.match(LEADING_NOTE_RE);
+    if (!m || !isStageNoteCandidate(m[1])) break;
+    notes.push(m[1].trim());
+    rest = rest.slice(m[0].length);
+  }
+
+  const trailingNotes: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const m = rest.match(TRAILING_NOTE_RE);
+    if (!m || !isStageNoteCandidate(m[1])) break;
+    trailingNotes.unshift(m[1].trim());
+    rest = rest.slice(0, rest.length - m[0].length);
+  }
+
+  const body = rest.trim();
+  if (!body) {
+    return { notes: [], body: text };
+  }
+  const uniqueNotes: string[] = [];
+  for (const n of [...notes, ...trailingNotes]) {
+    if (!uniqueNotes.includes(n)) uniqueNotes.push(n);
+  }
+  return { notes: uniqueNotes, body };
+}
+
+/** 退场动画时长（与 styles.css bubble-exit 保持一致），结束后再收拢透明侧翼 */
+const EXIT_ANIMATION_MS = 190;
+
 export function SpeechBubbleArea({
   onRespondIntent,
+  side: controlledSide,
+  onVisibleChange,
 }: {
   /** ask 快速操作回传（M-D）：由 useMochiConnection 注入（App 下传） */
   onRespondIntent: (intentId: string, decision: IntentDecision) => void;
+  /** 由 App 统一锁定传入的侧翼方向；未传时回落本地 useBubbleSide 保持向后兼容 */
+  side?: BubbleSide;
+  /** 气泡区实际显隐回调（含退场动画收尾），供 App 同步展开/收拢透明侧翼窗口 */
+  onVisibleChange?: (visible: boolean) => void;
 }) {
   const messages = useConversation((s) => s.messages);
+  const emotion = useConversation((s) => s.emotion);
+  const pendingIntent = useConversation((s) => s.pendingIntent);
   const { prev, latest } = pickBubbleStack(messages);
-  const side = useBubbleSide();
+  const fallbackSide = useBubbleSide(controlledSide !== undefined);
+  const side = controlledSide ?? fallbackSide;
+
   const [hidden, setHidden] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [showPrev, setShowPrev] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const [exiting, setExiting] = useState(false);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const latestId = latest?.id;
   const latestText = latest?.text;
+  const latestStreaming = latest?.streaming ?? false;
   const prevId = prev?.id;
   const prevText = prev?.text;
+  const hasQuickBar = shouldShowQuickBar(pendingIntent);
 
-  // 新回复到来 → 整栈重新出现（覆盖超时隐藏态）
+  // 新回复到来 → 重新展示气泡，收起上一句抽屉
   useEffect(() => {
-    if (latestId !== undefined) setHidden(false);
+    if (latestId !== undefined) {
+      setHidden(false);
+      setShowPrev(false);
+    }
   }, [latestId]);
 
-  // 换了新的上一条 → 重置收起态，避免新预览自动以展开态出现
   useEffect(() => {
-    setExpanded(false);
+    setShowPrev(false);
   }, [prevId]);
 
-  // 整栈自动隐藏计时：hover → 显示不计时；展开时按展开内容长度重算延迟
-  // （想久读可悬停暂停，与既有语义一致）；流式文本增长经 latestText 重置
+  // 自动隐藏计时：流式输出中或鼠标悬停时不倒计时；完成后按字数估算阅读时长
   useEffect(() => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = null;
-    if (latestId === undefined || hovered) return;
-    const delay = computeHideDelay(
-      expanded && prevText !== undefined ? prevText : (latestText ?? ""),
-    );
-    timerRef.current = setTimeout(() => setHidden(true), delay);
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = null;
+    if (latestId === undefined || hidden || hovered || latestStreaming) return;
+    const readingText =
+      showPrev && prevText ? `${prevText} ${latestText ?? ""}` : (latestText ?? "");
+    const delay = computeHideDelay(readingText);
+    hideTimerRef.current = setTimeout(() => setHidden(true), delay);
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = null;
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
     };
-  }, [latestId, latestText, prevText, hovered, expanded]);
+  }, [latestId, latestText, latestStreaming, prevText, hidden, hovered, showPrev]);
+
+  const active = !hidden && (latest !== undefined || hasQuickBar);
+
+  // 协调挂载/退场动画与侧翼窗口收拢：展开立即触发，收拢等 190ms 退场结束
+  useEffect(() => {
+    if (exitTimerRef.current) {
+      clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+    if (active) {
+      setMounted(true);
+      setExiting(false);
+      onVisibleChange?.(true);
+      return;
+    }
+    if (!mounted) {
+      onVisibleChange?.(false);
+      return;
+    }
+    setExiting(true);
+    exitTimerRef.current = setTimeout(() => {
+      exitTimerRef.current = null;
+      setMounted(false);
+      setExiting(false);
+      onVisibleChange?.(false);
+    }, EXIT_ANIMATION_MS);
+    return () => {
+      if (exitTimerRef.current) {
+        clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, [active, mounted, onVisibleChange]);
+
+  if (!mounted || (latest === undefined && !hasQuickBar)) {
+    return null;
+  }
 
   return (
     <div
-      className={`bubbles bubbles--${side}${hidden || latest === undefined ? " bubbles--hidden" : ""}`}
+      className={`bubbles bubbles--${side}${exiting ? " bubbles--exiting" : ""}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      {prev !== undefined ? (
-        <PrevBubble message={prev} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
+      {latest !== undefined ? (
+        <CurrentBubble
+          message={latest}
+          prev={prev}
+          showPrev={showPrev}
+          onTogglePrev={() => setShowPrev((v) => !v)}
+          onDismiss={() => setHidden(true)}
+          emotion={emotion}
+        />
       ) : null}
-      {latest !== undefined ? <CurrentBubble message={latest} /> : null}
       <QuickAskBar onRespond={onRespondIntent} />
     </div>
   );
@@ -146,46 +252,105 @@ export function QuickAskBar({
   );
 }
 
-/** 上一条回复：折叠预览（两行、半透明），点击/键盘展开全文 */
-function PrevBubble({
-  message,
-  expanded,
-  onToggle,
-}: {
-  message: ChatMessage;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onToggle();
-    }
-  };
+/** 有机漫画气泡弯曲小尾巴（SVG 贝塞尔曲线，固定锚定在气泡上方指向角色脸颊/嘴角） */
+function SpeechTail() {
   return (
-    <div
-      className={`bubble bubble--prev${expanded ? " bubble--expanded" : ""}`}
-      role="button"
-      tabIndex={0}
-      aria-expanded={expanded}
-      onClick={onToggle}
-      onKeyDown={handleKeyDown}
-    >
-      <div className="bubble__body">
-        {message.text ? <MarkdownBody text={message.text} /> : null}
-      </div>
-    </div>
+    <svg className="bubble__tail" viewBox="0 0 14 20" width="14" height="20" aria-hidden="true">
+      <path
+        className="bubble__tail-fill"
+        d="M14 2 C9 4, 4.5 7.5, 0.5 10.5 C4.8 11.8, 9.5 14.2, 14 18 Z"
+      />
+      <path
+        className="bubble__tail-stroke"
+        d="M12.5 2.3 C8.4 4.3, 4.4 7.6, 0.8 10.5 C4.7 11.8, 8.8 14.1, 12.5 17.7"
+        fill="none"
+      />
+    </svg>
   );
 }
 
-/** 最新回复：全文展示 + 流式光标 */
-function CurrentBubble({ message }: { message: ChatMessage }) {
+/** 最新回复漫画气泡：头栏情绪呼吸点 + 可选舞台注记 + 上一句内联折叠 + 流式呼吸三点 */
+function CurrentBubble({
+  message,
+  prev,
+  showPrev,
+  onTogglePrev,
+  onDismiss,
+  emotion,
+}: {
+  message: ChatMessage;
+  prev?: ChatMessage;
+  showPrev: boolean;
+  onTogglePrev: () => void;
+  onDismiss: () => void;
+  emotion: Emotion | null;
+}) {
+  const parsed = splitStageNotes(message.text);
+  const prevParsed = prev ? splitStageNotes(prev.text) : null;
+
   return (
-    <div className="bubble">
+    <article className="bubble" data-emotion={emotion ?? "neutral"} aria-live="polite">
+      <SpeechTail />
+      <header className="bubble__header">
+        <div className="bubble__identity">
+          <span className="bubble__dot" aria-hidden="true" />
+          <span className="bubble__speaker">Mochi</span>
+          {parsed.notes.length > 0 ? (
+            <span className="bubble__stage-note" title={parsed.notes.join(" · ")}>
+              {parsed.notes.join(" · ")}
+            </span>
+          ) : null}
+        </div>
+        <div className="bubble__actions">
+          {prev ? (
+            <button
+              type="button"
+              className={`bubble__action-btn${showPrev ? " bubble__action-btn--active" : ""}`}
+              aria-expanded={showPrev}
+              onClick={onTogglePrev}
+            >
+              {showPrev ? "收起" : "上一句"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="bubble__dismiss"
+            aria-label="关闭气泡"
+            title="关闭"
+            onClick={onDismiss}
+          >
+            ×
+          </button>
+        </div>
+      </header>
+
+      {showPrev && prev && prevParsed ? (
+        <div className="bubble__prev-drawer">
+          <div className="bubble__prev-label">上一句</div>
+          <div className="bubble__prev-text">
+            {prevParsed.body ? <MarkdownBody text={prevParsed.body} /> : null}
+          </div>
+        </div>
+      ) : null}
+
       <div className="bubble__body">
-        {message.text ? <MarkdownBody text={message.text} /> : message.streaming && "…"}
-        {message.streaming && message.text ? <span className="bubble__cursor">▍</span> : null}
+        {parsed.body ? (
+          <MarkdownBody text={parsed.body} />
+        ) : message.streaming ? (
+          <span className="bubble__dots" aria-label="正在思考">
+            <span />
+            <span />
+            <span />
+          </span>
+        ) : null}
+        {message.streaming && parsed.body ? (
+          <span className="bubble__dots bubble__dots--inline" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+        ) : null}
       </div>
-    </div>
+    </article>
   );
 }

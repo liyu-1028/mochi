@@ -32,11 +32,13 @@ function computeSide(): BubbleSide {
   return resolveBubbleSide(window.screenX, window.innerWidth, window.screen.width);
 }
 
-export function useBubbleSide(): BubbleSide {
+export function useBubbleSide(locked = false): BubbleSide {
   const [side, setSide] = useState<BubbleSide>(computeSide);
 
   useEffect(() => {
+    if (locked) return;
     const update = () => setSide(computeSide());
+    update();
     window.addEventListener("move", update);
     window.addEventListener("resize", update);
 
@@ -56,7 +58,7 @@ export function useBubbleSide(): BubbleSide {
       window.removeEventListener("move", update);
       window.removeEventListener("resize", update);
     };
-  }, []);
+  }, [locked]);
 
   return side;
 }

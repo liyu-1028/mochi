@@ -49,7 +49,7 @@ from .api.security import (
 from .api.update_routes import ReleaseChecker
 from .attention.bridge import CompanionCoordinator, start_pump_loop
 from .attention.engine import AttentionEngine, SpeechBudget, settings_from_config
-from .config import AppConfig, load_config, save_config
+from .config import TRIAL_PROFILE_ID, AppConfig, load_config, save_config
 from .events import (
     EVENT_TYPES,
     LOCOMOTION_ACTIONS,
@@ -315,11 +315,21 @@ def create_app(
             error_recovery_delay_s=getattr(app.state, "error_recovery_delay_s", 3.0),
         )
         _DEV_WS_SENDERS.append(ws.send_json)
-        # 注意力引擎（M-D）：[agent].attention=auto 才创建协调器；off（默认）
-        # 时 companion.signal 直接忽略——M-C 结束点行为零变更（验收项）
+        # 注意力引擎（M-D）：[agent].attention=auto 启用全量主动陪伴；
+        # off 时仍允许 reunion（把开机/合盖唤醒包装为自然重逢问候，且仅在接通真实 LLM 时开口），
+        # 其余信号（focus_session/tool_failed/idle 等）维持原样忽略。
         coordinator: CompanionCoordinator | None = None
+        reunion_coordinator: CompanionCoordinator | None = None
         pump_task: asyncio.Task[None] | None = None
         resolved_cfg = _resolve_app_config(app)
+        llm_ready_fn = (
+            (lambda: app.state.registry.config.model.default_profile != TRIAL_PROFILE_ID)
+            if app.state.registry is not None
+            else None
+        )
+        session_id_param = ws.query_params.get("sessionId") or getattr(
+            app.state, "attention_session_id", "default"
+        )
         if resolved_cfg is not None and resolved_cfg.agent.attention == "auto":
             engine = AttentionEngine(
                 settings_from_config(resolved_cfg.attention), budget=speech_budget
@@ -329,8 +339,8 @@ def create_app(
                 manager,
                 ws.send_json,
                 store=app.state.store,
-                session_id=ws.query_params.get("sessionId")
-                or getattr(app.state, "attention_session_id", "default"),
+                session_id=session_id_param,
+                llm_available=llm_ready_fn,
             )
             manager.attach_coordinator(coordinator)
             pump_task = asyncio.create_task(start_pump_loop(coordinator))
@@ -429,12 +439,30 @@ def create_app(
                         logger.warning("命令缺少 data：%s", msg_type)
 
                 elif msg_type == "companion.signal":
-                    # 陪伴信号（M-D）：off → 忽略（验收：关闭即 M-C 行为）
-                    if not handshaken or coordinator is None:
+                    if not handshaken:
                         continue
                     try:
                         payload = CompanionSignalData.model_validate(frame["data"])
-                        await coordinator.handle_signal(payload)
+                        if coordinator is not None:
+                            await coordinator.handle_signal(payload)
+                        elif (
+                            payload.kind in ("reunion", "focus_guard") and resolved_cfg is not None
+                        ):
+                            if reunion_coordinator is None:
+                                reunion_engine = AttentionEngine(
+                                    settings_from_config(resolved_cfg.attention),
+                                    budget=speech_budget,
+                                )
+                                reunion_coordinator = CompanionCoordinator(
+                                    reunion_engine,
+                                    manager,
+                                    ws.send_json,
+                                    store=app.state.store,
+                                    session_id=session_id_param,
+                                    ask_expiry_checker=False,
+                                    llm_available=llm_ready_fn,
+                                )
+                            await reunion_coordinator.handle_signal(payload)
                     except ValidationError:
                         logger.warning("命令负载校验失败：%s %s", msg_type, frame.get("data"))
                     except KeyError:

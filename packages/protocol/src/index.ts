@@ -135,6 +135,7 @@ export const SIGNAL_KINDS = [
   "commitment_due",
   "context_summary",
   "intent_response",
+  "reunion",
 ] as const;
 export type SignalKind = (typeof SIGNAL_KINDS)[number];
 

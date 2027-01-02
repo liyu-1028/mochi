@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../store/conversation";
-import { computeHideDelay, pickBubbleStack } from "./SpeechBubbleArea";
+import { computeHideDelay, pickBubbleStack, splitStageNotes } from "./SpeechBubbleArea";
 
 const assistant = (id: string, text = "hi", extra: Partial<ChatMessage> = {}): ChatMessage => ({
   id,
@@ -76,5 +76,36 @@ describe("computeHideDelay", () => {
 
   it("超长文本封顶 15000ms", () => {
     expect(computeHideDelay("长".repeat(200))).toBe(15000);
+  });
+});
+
+describe("splitStageNotes", () => {
+  it("拆出句首与句尾的简短动作括注，正文保持干净自然", () => {
+    expect(splitStageNotes("(微笑) 嗨，李鱼～！ （挥手）")).toEqual({
+      notes: ["微笑", "挥手"],
+      body: "嗨，李鱼～！",
+    });
+  });
+
+  it("重复动作去重且支持中英文括号混用", () => {
+    expect(splitStageNotes("（歪头）你回来啦 (歪头)")).toEqual({
+      notes: ["歪头"],
+      body: "你回来啦",
+    });
+  });
+
+  it("不误伤技术括号、长补充说明或纯动作文本", () => {
+    expect(splitStageNotes("访问地址 (https://example.com)")).toEqual({
+      notes: [],
+      body: "访问地址 (https://example.com)",
+    });
+    expect(splitStageNotes("今天完成了很多事（这段括号说明超过十二个字符不应该提取）")).toEqual({
+      notes: [],
+      body: "今天完成了很多事（这段括号说明超过十二个字符不应该提取）",
+    });
+    expect(splitStageNotes("（挥手）")).toEqual({
+      notes: [],
+      body: "（挥手）",
+    });
   });
 });

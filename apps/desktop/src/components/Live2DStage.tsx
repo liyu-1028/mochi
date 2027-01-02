@@ -22,8 +22,18 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { focusGuard } from "../brain/focusGuard";
-import { publishBodyStateSnapshot, subscribeUserChat } from "../brain/lifeformBridge";
+import {
+  publishBodyStateSnapshot,
+  publishPendingReunion,
+  subscribeUserChat,
+} from "../brain/lifeformBridge";
 import { LifeformRuntime } from "../brain/lifeformRuntime";
+import {
+  AWAY_IDLE_MIN_MS,
+  WALL_CLOCK_SLEEP_JUMP_MS,
+  type ReunionEvent,
+  type ReunionTrigger,
+} from "../brain/reunion";
 import { BlinkController } from "../character/blink";
 import { HierarchicalGazeController, normalizeGaze, type StageRect } from "../character/gaze";
 import {
@@ -83,6 +93,7 @@ export function Live2DStage({
   const containerRef = useRef<HTMLDivElement>(null);
   const driverRef = useRef<Live2DDriver | null>(null);
   const lifeformRef = useRef<LifeformRuntime | null>(null);
+  const pendingLocalCueRef = useRef<string | null>(null);
   const mouthRef = useRef(MOUTH_CLOSED);
   const dragMotionRef = useRef({ vx: 0, vy: 0, dragging: false });
   const stageRectRef = useRef<{ rect: StageRect; at: number } | null>(null);
@@ -237,13 +248,31 @@ export function Live2DStage({
     const rt = new LifeformRuntime();
     lifeformRef.current = rt;
     let alive = true;
+    let lastWallTickMs = Date.now();
+    let lastSleepAtMs: number | null = null;
+    let maxIdleSeenMs = 0;
+
+    const handleReunion = (reunion: ReunionEvent | null) => {
+      if (!alive || !reunion) return;
+      // 见面瞬间先做自然肢体挥手，LLM 问候交由服务端 companion.signal 生成（无本地模板兜底）
+      pendingLocalCueRef.current = "wave";
+      const snap = rt.snapshot();
+      setStatusBadge({ activity: snap.activityWord, mood: snap.emotion.moodWord });
+      setAtmosphere(
+        computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
+      );
+      publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
+      publishPendingReunion(reunion);
+    };
+
     void rt
       .hydrate()
-      .then(() => {
+      .then((res) => {
         if (!alive) return;
         const initialEmotion = useConversation.getState().emotion;
         if (initialEmotion) rt.onConversationEmotion(initialEmotion);
         publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
+        if (res.reunion) handleReunion(res.reunion);
       })
       .catch(() => undefined);
     const unsubChat = subscribeUserChat((_text, meta) => {
@@ -252,9 +281,37 @@ export function Live2DStage({
       publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
     });
 
+    if (import.meta.env.DEV) {
+      (window as unknown as Record<string, unknown>).__mochiTriggerReunion = (
+        awayMinutes: number,
+        trigger: ReunionTrigger = "system_wake",
+      ) => {
+        const now = Date.now();
+        const departed = now - Math.max(1, awayMinutes) * 60_000;
+        return rt.onSystemWake(departed, now, trigger).then((evt) => {
+          handleReunion(evt);
+          return evt;
+        });
+      };
+    }
+
     let lastCursor = getCursor();
     const timer = window.setInterval(async () => {
       if (!alive) return;
+      const nowWall = Date.now();
+      const wallGapMs = nowWall - lastWallTickMs;
+      const prevWallTick = lastWallTickMs;
+      lastWallTickMs = nowWall;
+
+      // 跨平台休眠兜底：墙钟跃迁 ≥ 5 分钟说明电脑合盖/暂停过（即使未收到 OS 事件）
+      if (wallGapMs >= WALL_CLOCK_SLEEP_JUMP_MS) {
+        const departed = lastSleepAtMs ?? prevWallTick;
+        lastSleepAtMs = null;
+        maxIdleSeenMs = 0;
+        const evt = await rt.onSystemWake(departed, nowWall, "system_wake").catch(() => null);
+        handleReunion(evt);
+      }
+
       const perms = rt.currentState.permissions;
       let idleMs: number | null = null;
       let externalAudioPlaying: boolean | null = null;
@@ -274,6 +331,22 @@ export function Live2DStage({
         }
       }
       if (!alive) return;
+
+      // 离开桌面 ≥ 15 分钟后再回到键鼠前，也视作短暂分开后再见面
+      if (idleMs !== null) {
+        if (idleMs >= 10_000) {
+          maxIdleSeenMs = Math.max(maxIdleSeenMs, idleMs);
+        } else if (maxIdleSeenMs >= AWAY_IDLE_MIN_MS) {
+          const departed = nowWall - maxIdleSeenMs;
+          maxIdleSeenMs = 0;
+          const evt = await rt
+            .onSystemWake(departed, nowWall, "return_from_away")
+            .catch(() => null);
+          handleReunion(evt);
+        } else {
+          maxIdleSeenMs = 0;
+        }
+      }
       const cur = getCursor();
       const cursorNovelty =
         perms.cursorMotion &&
@@ -356,6 +429,34 @@ export function Live2DStage({
         };
         rt.onDragMotion(payload.dragging, payload.ended);
       })
+        .then((fn) => {
+          if (!alive) {
+            fn();
+            return;
+          }
+          unlisteners.push(fn);
+        })
+        .catch(() => undefined);
+
+      void listen<{ kind: "sleep" | "wake"; tsMs: number }>(
+        "mochi:system-lifecycle",
+        ({ payload }) => {
+          if (!alive) return;
+          if (payload.kind === "sleep") {
+            lastSleepAtMs = payload.tsMs;
+            void rt.onSystemSleep(payload.tsMs).catch(() => undefined);
+          } else if (payload.kind === "wake") {
+            const departed = lastSleepAtMs ?? lastWallTickMs;
+            lastSleepAtMs = null;
+            lastWallTickMs = payload.tsMs;
+            maxIdleSeenMs = 0;
+            void rt
+              .onSystemWake(departed, payload.tsMs, "system_wake")
+              .then(handleReunion)
+              .catch(() => undefined);
+          }
+        },
+      )
         .then((fn) => {
           if (!alive) {
             fn();
@@ -477,6 +578,12 @@ export function Live2DStage({
       } else {
         mouthRef.current = stepMouth(mouthRef.current, dtMs);
         mouthOpen = mouthRef.current.open;
+      }
+
+      // 触发本地无延迟重逢肢体招呼（如 wave）
+      if (pendingLocalCueRef.current) {
+        cuePlayer.trigger(pendingLocalCueRef.current);
+        pendingLocalCueRef.current = null;
       }
 
       // 排水服务端流式 [[cue:...]] 语义动作：遵守协议 §5.6 ttlMs 过期丢弃并逐条应用

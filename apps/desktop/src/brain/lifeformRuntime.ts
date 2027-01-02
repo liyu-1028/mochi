@@ -28,7 +28,12 @@ import { simulateOfflinePeriod, type OfflineSimulationResult } from "./offlineSi
 import { applySliderChange, resetPersonalityState, resolveEffectiveParams } from "./personality";
 import { advanceProjects, describeProjectProgress, ensureDefaultProjects } from "./projectStack";
 import { relationTierWord, updateRelation } from "./relationModel";
+import { evaluateReunion, type ReunionEvent, type ReunionTrigger } from "./reunion";
 import { SessionRecorder } from "./sessionRecorder";
+
+export interface HydrateResult extends OfflineSimulationResult {
+  reunion: ReunionEvent | null;
+}
 
 export interface LifeformFrameState {
   behavior: BehaviorId;
@@ -71,7 +76,7 @@ export class LifeformRuntime {
   private recorder: SessionRecorder;
 
   private hydrated = false;
-  private hydratePromise: Promise<OfflineSimulationResult> | null = null;
+  private hydratePromise: Promise<HydrateResult> | null = null;
   private dirty = false;
   private lastSavedAt = 0;
   private eventSeq = 0;
@@ -121,12 +126,14 @@ export class LifeformRuntime {
     return this.hydrated;
   }
 
-  /** 启动时从 Rust selfstate 加载并运行离线有界模拟。 */
-  async hydrate(): Promise<OfflineSimulationResult> {
+  /** 启动时从 Rust selfstate 加载、运行离线有界模拟，并判定是否构成“分开后再见面”重逢。 */
+  async hydrate(): Promise<HydrateResult> {
     if (this.hydratePromise) return this.hydratePromise;
     const run = (async () => {
       const nowMs = this.nowFn();
       const loaded = await this.store.load();
+      const prevLastSeenAtMs = loaded.state.lastSeenAtMs;
+      const isFirstRun = loaded.state.sessionCount === 0;
       const sim = simulateOfflinePeriod(loaded.state, nowMs, loaded.state.sessionCount + 1);
       sim.state.sessionCount += 1;
       this.state = sim.state;
@@ -138,6 +145,19 @@ export class LifeformRuntime {
       this.recorder = new SessionRecorder(nowMs, sim.offlineMs);
       this.lastEmotion = this.emotionField.sample();
       this.hydrated = true;
+
+      const reunion = evaluateReunion({
+        departedAtMs: prevLastSeenAtMs,
+        returnedAtMs: nowMs,
+        trigger: "app_launch",
+        relationTier: relationTierWord(this.state.relation),
+        offlineSummary: this.offlineSummary,
+        isFirstRun,
+      });
+      if (reunion) {
+        this.applyReunionMoodBoost(reunion, nowMs);
+      }
+
       // 回放在水合完成前暂存的用户对话互动，防止首屏发送消息丢失关系更新
       if (this.pendingUserMessages.length > 0) {
         const queued = this.pendingUserMessages;
@@ -148,7 +168,7 @@ export class LifeformRuntime {
       }
       this.dirty = true;
       await this.flushSave(nowMs, true);
-      return sim;
+      return { ...sim, reunion };
     })();
     this.hydratePromise = run;
     try {
@@ -157,6 +177,72 @@ export class LifeformRuntime {
       this.hydratePromise = null;
       throw err;
     }
+  }
+
+  /** 系统即将合盖/睡眠：立即落盘精确离开时刻，保证休眠中掉电也不丢重逢基准。 */
+  async onSystemSleep(nowMs = this.nowFn()): Promise<void> {
+    if (!this.hydrated) return;
+    this.state.lastSeenAtMs = nowMs;
+    this.state.updatedAtMs = nowMs;
+    this.dirty = true;
+    await this.flushSave(nowMs, true);
+  }
+
+  /** 系统合盖唤醒或用户长时间离开桌面后归来：推进离线经历并评估是否触发重逢问候。 */
+  async onSystemWake(
+    departedAtMs: number,
+    returnedAtMs = this.nowFn(),
+    trigger: ReunionTrigger = "system_wake",
+  ): Promise<ReunionEvent | null> {
+    await this.ensureHydratedIfStarted();
+    if (!this.hydrated) return null;
+    const lastActivity = MVL_BEHAVIORS[this.machine.behavior].activityWord;
+    const sim = simulateOfflinePeriod(
+      { ...this.state, lastSeenAtMs: departedAtMs },
+      returnedAtMs,
+      this.state.sessionCount + 1,
+    );
+    this.state = sim.state;
+    if (sim.summary) {
+      this.offlineSummary = sim.summary;
+      this.offlineSummaryDelivered = false;
+    }
+    const eff = resolveEffectiveParams(this.state.personality);
+    this.emotionField = new EmotionField(eff, this.state.mood.slow);
+    this.lastEmotion = this.emotionField.sample();
+
+    const reunion = evaluateReunion({
+      departedAtMs,
+      returnedAtMs,
+      trigger,
+      relationTier: relationTierWord(this.state.relation),
+      offlineSummary: sim.summary ?? this.offlineSummary,
+      lastActivity,
+    });
+    if (reunion) {
+      this.applyReunionMoodBoost(reunion, returnedAtMs);
+      this.pushHighlight(
+        reunion.tier === "full" ? "刚和对方久别重逢打了个照面" : "对方离开一会儿后刚回来",
+        returnedAtMs,
+      );
+    }
+    this.dirty = true;
+    await this.flushSave(returnedAtMs, true);
+    return reunion;
+  }
+
+  private applyReunionMoodBoost(reunion: ReunionEvent, nowMs: number): void {
+    const isFull = reunion.tier === "full";
+    this.emotionField.applyPerturbation({
+      delta: isFull ? { p: 0.24, a: 0.18, d: 0.04 } : { p: 0.1, a: 0.08, d: 0.02 },
+      salience: isFull ? 0.65 : 0.35,
+      pulse: { prototype: "joy", intensity: isFull ? 0.42 : 0.22 },
+      source: "reunion",
+      rule: `reunion:${reunion.tier}`,
+      summary: isFull ? "久别重逢很开心" : "看到对方回来心情不错",
+      tsMs: nowMs,
+    });
+    this.lastEmotion = this.emotionField.sample();
   }
 
   private async ensureHydratedIfStarted(): Promise<void> {

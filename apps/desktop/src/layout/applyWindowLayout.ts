@@ -12,14 +12,24 @@ import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import {
   anchorBottomY,
   anchorCenterX,
+  anchorRightX,
   clampWindowOriginToWorkArea,
   type CharacterLayout,
+  type HorizontalAnchor,
 } from "./characterLayout";
 
-let inFlight: Promise<void> | null = null;
-let pendingLayout: CharacterLayout | null = null;
+interface PendingApply {
+  layout: CharacterLayout;
+  anchorX: HorizontalAnchor;
+}
 
-async function applySingleLayout(layout: CharacterLayout): Promise<void> {
+let inFlight: Promise<void> | null = null;
+let pendingApply: PendingApply | null = null;
+
+async function applySingleLayout(
+  layout: CharacterLayout,
+  anchorX: HorizontalAnchor,
+): Promise<void> {
   const win = getCurrentWindow();
   const [factor, pos, oldSize, monitor] = await Promise.all([
     win.scaleFactor(),
@@ -34,7 +44,12 @@ async function applySingleLayout(layout: CharacterLayout): Promise<void> {
   }
 
   await win.setSize(new LogicalSize(layout.winW, layout.winH));
-  let targetX = anchorCenterX(pos.x, oldSize.width, newOuterW);
+  let targetX =
+    anchorX === "left"
+      ? pos.x
+      : anchorX === "right"
+        ? anchorRightX(pos.x, oldSize.width, newOuterW)
+        : anchorCenterX(pos.x, oldSize.width, newOuterW);
   let targetY = anchorBottomY(pos.y, oldSize.height, newOuterH);
   if (monitor) {
     const wa = monitor.workArea;
@@ -50,19 +65,22 @@ async function applySingleLayout(layout: CharacterLayout): Promise<void> {
   await win.setPosition(new PhysicalPosition(targetX, targetY));
 }
 
-/** 单飞串行队列：快速切换混合态时合并中间过时目标，防止窗口尺寸与位置乱序漂移。 */
-export async function applyCharacterLayout(layout: CharacterLayout): Promise<void> {
+/** 单飞串行队列：快速切换混合态或侧翼气泡时合并中间过时目标，防止窗口尺寸与位置乱序漂移。 */
+export async function applyCharacterLayout(
+  layout: CharacterLayout,
+  anchorX: HorizontalAnchor = "center",
+): Promise<void> {
   if (!("__TAURI_INTERNALS__" in window)) return;
-  pendingLayout = layout;
+  pendingApply = { layout, anchorX };
   if (inFlight) {
     return inFlight;
   }
   inFlight = (async () => {
     try {
-      while (pendingLayout) {
-        const next = pendingLayout;
-        pendingLayout = null;
-        await applySingleLayout(next);
+      while (pendingApply) {
+        const next = pendingApply;
+        pendingApply = null;
+        await applySingleLayout(next.layout, next.anchorX);
       }
     } finally {
       inFlight = null;

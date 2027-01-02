@@ -33,6 +33,8 @@ DEFAULT_DAILY_BUDGET = 6
 DEFAULT_ASK_EXPIRES_MS = 10 * 60 * 1000  # ask_intent 无声过期
 DEFAULT_LONG_TOOL_MS = 30_000  # 工具完成超过该时长才算「长任务」值得庆祝
 DEFAULT_FOCUS_ACTIVE_MS = 50 * 60 * 1000  # 连续活跃超过该时长才建议休息
+DEFAULT_REUNION_BRIEF_MIN_MS = 15 * 60 * 1000  # 重逢轻招呼下限：15 分钟
+DEFAULT_REUNION_FULL_MIN_MS = 8 * 60 * 60 * 1000  # 完整重逢问候下限：8 小时（一个工作日）
 
 #: 可重试的抑制原因（信号到得太早）：挂起到自然停顿点再投，不丢弃。
 #: 不可重试（topic_cooldown/topic_dismissed/budget*/unresponded_decay）
@@ -409,6 +411,72 @@ class AttentionEngine:
                     "（系统提示：到了之前约定的时间。请用一句话提醒用户。不要使用任何工具。）"
                 ),
             )
+        if kind == "reunion":
+            away_ms = _as_int(payload.get("awayMs"))
+            if away_ms < DEFAULT_REUNION_BRIEF_MIN_MS:
+                return Intent(intent_id=intent_id, kind="silent", signal=signal)
+            is_full = away_ms >= DEFAULT_REUNION_FULL_MIN_MS
+            tier = "full" if is_full else "brief"
+            away_text = _format_away_human(away_ms)
+            trigger_raw = str(payload.get("trigger") or "app_launch")
+            trigger_label = {
+                "app_launch": "刚重新打开应用或开机",
+                "system_wake": "刚打开电脑合盖/从休眠醒来",
+                "return_from_away": "离开屏幕一阵子后刚回来",
+            }.get(trigger_raw, "刚重新见面")
+            departed_period = _sanitize_signal_str(payload.get("departedPeriod"), 16)
+            departed_hour = _as_int(payload.get("departedHour"), -1)
+            returned_period = _sanitize_signal_str(payload.get("returnedPeriod"), 16)
+            same_day = bool(payload.get("sameDay", True))
+            relation_tier = _sanitize_signal_str(payload.get("relationTier"), 24)
+            offline_summary = _sanitize_signal_str(payload.get("offlineSummary"), 120)
+            last_activity = _sanitize_signal_str(payload.get("lastActivity"), 40)
+
+            departed_time_hint = ""
+            if departed_period and 0 <= departed_hour <= 23:
+                day_prefix = "今天" if same_day else "上一次"
+                departed_time_hint = (
+                    f"上次分开是在{day_prefix}{departed_period}约 {departed_hour} 点"
+                )
+            elif departed_period:
+                departed_time_hint = f"上次分开是在{departed_period}"
+
+            extra_bits: list[str] = []
+            if relation_tier:
+                extra_bits.append(f"当前与对方熟络度：{relation_tier}")
+            if offline_summary:
+                extra_bits.append(f"分开期间你的小经历：{offline_summary}")
+            if last_activity:
+                extra_bits.append(f"上次分开前你在：{last_activity}")
+            extra_clause = f"；{'；'.join(extra_bits)}" if extra_bits else ""
+
+            if is_full:
+                prompt = (
+                    f"（系统提示：这是一次「完整重逢问候」——对方{trigger_label}，"
+                    f"你们已经分开{away_text}（{departed_time_hint}，现在是{returned_period}"
+                    f"{extra_clause}）。请把关闭应用/合盖/关机当作现实中两个人一段时间没见面后的重逢，"
+                    "自然、真诚地和对方打个招呼（1~2 句话，像真实住在桌面上的熟人或朋友，"
+                    "可结合上次离开时段如深夜熬夜与当下时段自然寒暄，也可轻带一句分开期间的小事，"
+                    "切忌机械报精确分钟数、切忌套话模板或道德绑架）。不要使用任何工具。）"
+                )
+            else:
+                prompt = (
+                    f"（系统提示：这是一次「轻招呼」——对方{trigger_label}，"
+                    f"你们刚才短暂分开了{away_text}（{departed_time_hint}，现在是{returned_period}"
+                    f"{extra_clause}）。请像平时就在身边的伙伴那样自然地轻声打个简短招呼"
+                    "（1 句话、25 字以内即可，轻松不打扰，不要像客服一样机械说「欢迎回来」，"
+                    "也不要报精确分钟数）。不要使用任何工具。）"
+                )
+
+            return Intent(
+                intent_id=intent_id,
+                kind="speak_intent",
+                action="speak",
+                signal=signal,
+                dedupe_key=key or f"reunion:{tier}",
+                priority=1,
+                trigger_prompt=prompt,
+            )
         # idle / touch / drag / message / tool_started / tool_needs_user /
         # context_summary / intent_response（经 handle_intent_response 处理）
         return Intent(intent_id=intent_id, kind="silent", signal=signal)
@@ -420,7 +488,7 @@ class AttentionEngine:
     #: 豁免用户静默窗——否则启动 run 的那条用户消息会把「卡住了」提问
     #: 拖到 5 分钟后（§8.6 合并提问的时机语义被静默窗吞掉）。
     #: 环境信号（focus_session 等）仍受静默窗约束。
-    _RUN_SCOPED_KINDS = frozenset({"tool_finished", "tool_failed"})
+    _RUN_SCOPED_KINDS = frozenset({"tool_finished", "tool_failed", "reunion"})
 
     def gate(
         self,
@@ -431,7 +499,13 @@ class AttentionEngine:
     ) -> GateDecision:
         now = self._clock()
         s = self._settings
-        if self._state.focus_guard and self.is_autonomous(intent):
+        is_full_reunion = (
+            intent.signal.kind == "reunion"
+            and _as_int(intent.signal.payload.get("awayMs")) >= DEFAULT_REUNION_FULL_MIN_MS
+        )
+        if self._state.focus_guard and (
+            self.is_autonomous(intent) or intent.signal.kind == "reunion"
+        ):
             return GateDecision.suppress("focus_guard")
         # 1. 勿扰/安静时段（持久化 config；speak/ask/action 全部抑制）
         if s.quiet_hours is not None and _quiet_hours_match(now, s.quiet_hours):
@@ -442,13 +516,13 @@ class AttentionEngine:
         # 3. 用户正在输入（低优先级意图取消，普通意图抑制）
         if self._state.user_typing and intent.priority == 0:
             return GateDecision.suppress("user_typing")
-        # 4. 用户刚发消息的静默窗（run 内来源信号豁免：见 _RUN_SCOPED_KINDS）
+        # 4. 用户刚发消息的静默窗（run 内来源信号与重逢问候豁免）
         last = self._state.last_user_message_ms
         if not exempt_silence_window and last is not None and now - last < s.silence_window_ms:
             return GateDecision.suppress("user_silence_window")
-        # 5. 同主题冷却（snooze 重挂豁免——用户显式要求优先）
+        # 5. 同主题冷却（snooze 重挂与完整重逢 ≥8h 豁免）
         key = intent.dedupe_key
-        if key and not exempt_topic_cooldown:
+        if key and not exempt_topic_cooldown and not is_full_reunion:
             fired = self._state.topic_last_fired.get(key)
             if fired is not None and now - fired < s.topic_cooldown_ms:
                 return GateDecision.suppress("topic_cooldown")
@@ -468,7 +542,10 @@ class AttentionEngine:
                 if now - last_autonomous < AUTONOMOUS_INTERVAL_MS * multiplier:
                     return GateDecision.suppress("autonomous_interval")
             window_start = now - 3_600_000
-            if sum(t > window_start for t in self._budget.fired) >= s.hourly_budget:
+            if (
+                not is_full_reunion
+                and sum(t > window_start for t in self._budget.fired) >= s.hourly_budget
+            ):
                 return GateDecision.suppress("budget_hourly")
             day_start = now - 86_400_000
             if sum(t > day_start for t in self._budget.fired) >= s.daily_budget:
@@ -528,6 +605,25 @@ def _as_int(value: object, default: int = 0) -> int:
         return int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
+
+
+def _sanitize_signal_str(value: object, limit: int = 80) -> str:
+    if not isinstance(value, str):
+        return ""
+    no_ctrl = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in value)
+    collapsed = " ".join(no_ctrl.split())
+    return collapsed[:limit]
+
+
+def _format_away_human(away_ms: int) -> str:
+    minutes = max(1, round(away_ms / 60_000))
+    if minutes < 60:
+        return f"约 {minutes} 分钟"
+    hours = away_ms / 3_600_000
+    if hours < 24:
+        return f"约 {round(hours)} 小时"
+    days = round(hours / 24)
+    return f"约 {days} 天"
 
 
 def _fallback_now() -> int:

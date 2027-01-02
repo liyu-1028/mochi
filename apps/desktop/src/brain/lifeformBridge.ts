@@ -6,15 +6,19 @@
  * - 下行：把用户发送消息事件转发回活跃的 `LifeformRuntime`，确保客户端 `selfstate` 始终是关系与互动的唯一真相源。
  */
 import type { BodyStateSnapshot } from "@mochi/protocol";
+import { REUNION_PENDING_TTL_MS, type ReunionEvent } from "./reunion";
 
 export interface UserChatDeliveryMeta {
   shippedOfflineSummary: boolean;
 }
 
 type UserChatListener = (text: string, meta: UserChatDeliveryMeta) => void;
+type ReunionListener = (event: ReunionEvent) => void;
 
 let latestSnapshot: BodyStateSnapshot | null = null;
+let pendingReunion: ReunionEvent | null = null;
 const userChatListeners = new Set<UserChatListener>();
+const reunionListeners = new Set<ReunionListener>();
 
 export function publishBodyStateSnapshot(snapshot: BodyStateSnapshot | null): void {
   latestSnapshot = snapshot
@@ -53,7 +57,39 @@ export function notifyUserChat(
   }
 }
 
+/** 发布一次待发送给服务端的重逢事件（若 WS 尚未就绪则暂存，连上后 2 分钟内自动消费一次）。 */
+export function publishPendingReunion(event: ReunionEvent | null): void {
+  pendingReunion = event ? { ...event } : null;
+  if (!pendingReunion) return;
+  const copy = { ...pendingReunion };
+  for (const fn of reunionListeners) {
+    try {
+      fn(copy);
+    } catch {
+      // 隔离监听器异常
+    }
+  }
+}
+
+/** 原子取出并清空待发送重逢事件（超过 TTL 自动作废，确保每次重逢最多问候一次）。 */
+export function consumePendingReunion(nowMs = Date.now()): ReunionEvent | null {
+  const evt = pendingReunion;
+  pendingReunion = null;
+  if (!evt) return null;
+  if (nowMs - evt.returnedAtMs > REUNION_PENDING_TTL_MS) return null;
+  return { ...evt };
+}
+
+export function subscribeReunion(listener: ReunionListener): () => void {
+  reunionListeners.add(listener);
+  return () => {
+    reunionListeners.delete(listener);
+  };
+}
+
 export function resetLifeformBridge(): void {
   latestSnapshot = null;
+  pendingReunion = null;
   userChatListeners.clear();
+  reunionListeners.clear();
 }

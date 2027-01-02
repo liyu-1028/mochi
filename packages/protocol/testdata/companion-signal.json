@@ -30,7 +30,8 @@
       "focus_guard",
       "commitment_due",
       "context_summary",
-      "intent_response"
+      "intent_response",
+      "reunion"
     ],
     "SIGNAL_SALIENCE": [0, 1, 2, 3],
     "INTENT_ACTIONS": ["speak", "ask"],

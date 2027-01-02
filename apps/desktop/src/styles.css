@@ -27,20 +27,76 @@ body {
 }
 
 .app {
-  /* #root 是 flex 容器：flex item 宽度默认随内容 max-content，
-     宽内容（输入条）会撑宽 .app 致画布重适配、角色偏移（窄窗口缺陷）；
-     宽度恒等于容器，桌面端即窗口宽；浏览器降级由内联 width 覆盖 */
+  /* #root 是 flex 容器：桌面端占满窗口宽，浏览器降级由内联 width 覆盖；
+     水平排布「固定宽角色列 + 方案 B 透明侧翼气泡区」，气泡开合零角色抖动 */
   width: 100%;
   height: 100vh;
+  display: flex;
+  flex-direction: row;
+  padding: 0;
+  position: relative;
+  margin: auto; /* 浏览器降级时整个小部件页面居中 */
+  /* 桌宠小部件不存在「页面级滚动」：任何内容超窗都在各自容器内部滚动 */
+  overflow: hidden;
+}
+
+.app--wing-left {
+  flex-direction: row-reverse;
+}
+
+.app__character-col {
+  width: var(--char-col-w, 100%);
+  flex: 0 0 var(--char-col-w, 100%);
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 8px;
-  position: relative; /* 让 .chat-toggle 可以相对窗口绝对定位 */
-  margin: auto; /* 浏览器降级时整个小部件页面居中 */
-  /* 桌宠小部件不存在「页面级滚动」：任何内容超窗（长回复/工具条）都在
-     各自容器内部滚动（气泡 .bubble__body / 代码块），窗口永不出现滚动条 */
+  position: relative;
+  min-width: 0;
+}
+
+/* 方案 B 透明侧翼：仅在气泡/工具活动展开时占用 200px，向角色列探入紧贴人物脸颊；
+   空白区 pointer-events: none + OS 鼠标穿透 */
+.app__wing {
+  flex: 0 0 var(--bubble-wing-w, 200px);
+  width: var(--bubble-wing-w, 200px);
+  height: 100%;
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* 顶部锚定在角色脸颊/嘴角高度，让气泡弯曲尾巴精准指向嘴边而非下巴或躯干 */
+  padding-top: clamp(22px, calc(var(--bubble-top, 100px) - 32px), 78px);
+  padding-bottom: 16px;
+  pointer-events: none;
+}
+
+.app--wing-none .app__wing {
+  flex: 0 0 0px;
+  width: 0;
+  padding: 0;
   overflow: hidden;
+}
+
+.app--wing-right .app__wing {
+  /* --wing-overlap 是气泡左缘向角色列内的净探入量，外加 14px 尾巴视觉预留 */
+  margin-left: calc((var(--wing-overlap, 94px) + 14px) * -1);
+  width: calc(var(--bubble-wing-w, 200px) + var(--wing-overlap, 94px) + 14px);
+  flex-basis: calc(var(--bubble-wing-w, 200px) + var(--wing-overlap, 94px) + 14px);
+  padding-left: 14px;
+  padding-right: 16px;
+  align-items: flex-start;
+}
+
+.app--wing-left .app__wing {
+  margin-right: calc((var(--wing-overlap, 94px) + 14px) * -1);
+  width: calc(var(--bubble-wing-w, 200px) + var(--wing-overlap, 94px) + 14px);
+  flex-basis: calc(var(--bubble-wing-w, 200px) + var(--wing-overlap, 94px) + 14px);
+  padding-right: 14px;
+  padding-left: 16px;
+  align-items: flex-end;
 }
 
 /* ---- 角色舞台（占满垂直空间；气泡在角色图层之上侧向贴头，见 .bubbles） ---- */
@@ -204,149 +260,374 @@ body {
   }
 }
 
-/* ---- 对话气泡（头部侧向贴近叠层，尾三角水平指向头部） ----
-   窗口贴合角色后，气泡渲染在角色图层之上（z-index 高于画布）的头部高度，
-   贴近头部的一侧：useBubbleSide 按窗口屏幕位置选边（屏幕左半→头右侧，
-   屏幕右半→头左侧）。内缘与窗口中线间距由 App 经 --head-gap 注入
-   （characterLayout headGap ≈ 头半宽），顶边经 --bubble-top 注入（角色
-   头顶略上移）。单侧宽度以「半窗 - headGap」clamp，防贴合窗口溢窗。
-   栈策略（SpeechBubbleArea 区域级状态）：屏上最多两条——上一条回复的
-   折叠预览（.bubble--prev：两行、半透明、可点击展开）+ 最新回复全文；
-   阅读估算超时整栈一起隐藏，悬停区域整栈显示并暂停计时。
-   容器放在 .app__stage 之外（避免点击气泡误触发 Tauri 窗口拖动）。*/
+/* ---- 方案 B 有机漫画对话气泡（侧翼舒展版，弯曲尾巴指嘴角） ---- */
 .bubbles {
-  position: absolute;
-  top: var(--bubble-top, 100px);
-  width: clamp(64px, calc(50% - var(--head-gap, 24px) - 4px), 180px);
+  width: 100%;
+  max-width: 248px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  /* 图层契约：恒定高于角色层（.character-stage 显式 z-index 0），
-     气泡与角色头部重叠时气泡压线在上 */
-  z-index: 5;
+  gap: 8px;
+  pointer-events: none;
 }
 
 .bubbles--left {
-  right: calc(50% + var(--head-gap, 24px));
-  align-items: flex-end; /* 气泡向右贴紧头部 */
+  align-items: flex-end;
 }
 
 .bubbles--right {
-  left: calc(50% + var(--head-gap, 24px));
-  align-items: flex-start; /* 气泡向左贴紧头部 */
+  align-items: flex-start;
 }
 
 .bubble {
+  --bubble-bg: rgba(255, 252, 249, 0.95);
+  --bubble-border: rgba(232, 211, 217, 0.82);
+  --bubble-dot: #f094ad;
   position: relative;
+  width: fit-content;
+  min-width: 144px;
   max-width: 100%;
-  padding: 7px 11px;
-  border-radius: 12px;
-  font-size: 12.5px;
-  line-height: 1.5;
+  padding: 10px 14px 12px;
+  border-radius: 18px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  letter-spacing: 0.01em;
   white-space: pre-wrap;
   word-break: break-word;
-  background: rgba(255, 250, 247, 0.92);
-  border: 1px solid rgba(243, 227, 231, 0.6);
-  box-shadow: 0 2px 8px rgba(74, 63, 68, 0.12);
-  color: var(--ink);
-  animation: bubble-enter 0.25s ease-out;
+  background: var(--bubble-bg);
+  border: 1px solid var(--bubble-border);
+  box-shadow:
+    0 10px 26px rgba(42, 28, 36, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  color: #2d232a;
+  pointer-events: auto;
+  animation: bubble-bloom-right 0.28s cubic-bezier(0.22, 1.18, 0.36, 1) both;
 }
 
-/* 最新回复正文高度封顶（2026-09-28）：长回复在气泡内部滚动，绝不撑破
-   窗口（配套服务端单回合回复截断 MAX_REPLY_CHARS=200，超出部分不再产生）。
-   :not(.bubble--prev) 避开上一条的折叠/展开样式（各自已有封顶语义） */
-.bubble:not(.bubble--prev) .bubble__body {
-  max-height: 200px;
+/* 靠尾巴一侧上角收紧为 6px，强化“从 Mochi 嘴边说出来”的有机指向感 */
+.bubbles--right .bubble {
+  border-top-left-radius: 6px;
+  transform-origin: left 26px;
+  animation-name: bubble-bloom-right;
+}
+
+.bubbles--left .bubble {
+  border-top-right-radius: 6px;
+  transform-origin: right 26px;
+  animation-name: bubble-bloom-left;
+}
+
+.bubbles--exiting .bubble {
+  animation: bubble-exit 0.18s ease-in forwards;
+}
+
+/* 情绪感知呼吸色点（柔和克制，避免荧光高饱和） */
+.bubble[data-emotion="happy"],
+.bubble[data-emotion="excited"] {
+  --bubble-dot: #ef86a0;
+}
+
+.bubble[data-emotion="shy"],
+.bubble[data-emotion="affectionate"] {
+  --bubble-dot: #f59bb4;
+}
+
+.bubble[data-emotion="sad"],
+.bubble[data-emotion="tired"],
+.bubble[data-emotion="sleepy"] {
+  --bubble-dot: #89a5c7;
+}
+
+.bubble[data-emotion="angry"],
+.bubble[data-emotion="annoyed"] {
+  --bubble-dot: #df7761;
+}
+
+.bubble[data-emotion="thinking"],
+.bubble[data-emotion="curious"],
+.bubble[data-emotion="surprised"] {
+  --bubble-dot: #a290d4;
+}
+
+/* SVG 有机弯曲漫画尾巴：固定锚定在气泡上方 20px，永远对准脸颊/嘴角 */
+.bubble__tail {
+  position: absolute;
+  top: 20px;
+  width: 14px;
+  height: 20px;
+  overflow: visible;
+  pointer-events: none;
+  filter: drop-shadow(-2px 3px 3px rgba(42, 28, 36, 0.06));
+}
+
+.bubbles--right .bubble__tail {
+  left: -13px;
+}
+
+.bubbles--left .bubble__tail {
+  right: -13px;
+  transform: scaleX(-1);
+  filter: drop-shadow(2px 3px 3px rgba(42, 28, 36, 0.06));
+}
+
+.bubble__tail-fill {
+  fill: var(--bubble-bg);
+}
+
+.bubble__tail-stroke {
+  stroke: var(--bubble-border);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 紧凑头栏：情绪呼吸点 + Mochi 名称 + 轻柔动作注记 + 上一句/关闭微按钮 */
+.bubble__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  min-height: 18px;
+}
+
+.bubble__identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bubble__dot {
+  width: 6.5px;
+  height: 6.5px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--bubble-dot);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--bubble-dot) 20%, transparent);
+}
+
+.bubble__speaker {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #79626c;
+  flex-shrink: 0;
+}
+
+.bubble__stage-note {
+  font-size: 11px;
+  font-style: italic;
+  color: #9e8690;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(242, 224, 230, 0.52);
+}
+
+.bubble__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bubble__action-btn {
+  border: none;
+  background: transparent;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #9a838d;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.bubble__action-btn:hover,
+.bubble__action-btn--active {
+  background: rgba(240, 220, 227, 0.72);
+  color: #6b4e5a;
+}
+
+.bubble__dismiss {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #9e8892;
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.5;
+  transition:
+    opacity 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.bubble:hover .bubble__dismiss,
+.bubble__dismiss:focus-visible {
+  opacity: 0.92;
+}
+
+.bubble__dismiss:hover {
+  background: rgba(235, 212, 220, 0.65);
+  color: #5b3e4a;
+}
+
+/* 可选内联「上一句」回看抽屉：柔和分隔，不再压在 Mochi 肩头 */
+.bubble__prev-drawer {
+  margin: 2px 0 8px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: rgba(245, 235, 238, 0.58);
+  border-left: 2px solid rgba(236, 167, 186, 0.75);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #6f5d65;
+}
+
+.bubble__prev-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #9e8690;
+  margin-bottom: 2px;
+}
+
+.bubble__prev-text {
+  max-height: 84px;
   overflow-y: auto;
 }
 
-/* 气泡内滚的细滚动条（与浅色气泡底协调，不抢视觉） */
-.bubble__body::-webkit-scrollbar {
-  width: 4px;
+/* 正文容器：宽裕阅读行宽 + 隐形细滚动条（仅 hover 显现，告别粗灰滚动条） */
+.bubble__body {
+  max-height: 248px;
+  padding-bottom: 2px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 }
 
-.bubble__body::-webkit-scrollbar-thumb {
-  background: rgba(74, 63, 68, 0.2);
-  border-radius: 2px;
+.bubble:hover .bubble__body {
+  scrollbar-color: rgba(121, 98, 108, 0.28) transparent;
 }
 
-/* 阅读超时后整栈隐藏（区域级状态，见 SpeechBubbleArea）；新回复到来或
-   悬停区域时重新显示（keyframe 入场） */
-.bubbles--hidden {
-  display: none;
+.bubble__body::-webkit-scrollbar,
+.bubble__prev-text::-webkit-scrollbar {
+  width: 3px;
 }
 
-@keyframes bubble-enter {
+.bubble__body::-webkit-scrollbar-track,
+.bubble__prev-text::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.bubble__body::-webkit-scrollbar-thumb,
+.bubble__prev-text::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+  transition: background 0.15s ease;
+}
+
+.bubble:hover .bubble__body::-webkit-scrollbar-thumb,
+.bubble:hover .bubble__prev-text::-webkit-scrollbar-thumb {
+  background: rgba(121, 98, 108, 0.26);
+}
+
+/* 温柔呼吸三点（替代终端竖杠光标） */
+.bubble__dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 1em;
+  vertical-align: middle;
+}
+
+.bubble__dots--inline {
+  margin-left: 6px;
+}
+
+.bubble__dots > span {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--bubble-dot);
+  opacity: 0.45;
+  animation: bubble-dot-pulse 1.15s ease-in-out infinite;
+}
+
+.bubble__dots > span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.bubble__dots > span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes bubble-dot-pulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.32;
+    transform: translateY(0) scale(0.85);
+  }
+  40% {
+    opacity: 0.95;
+    transform: translateY(-2px) scale(1);
+  }
+}
+
+@keyframes bubble-bloom-right {
   from {
     opacity: 0;
-    transform: translateY(-8px) scale(0.96);
+    transform: translateX(-8px) scale(0.92);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateX(0) scale(1);
   }
 }
 
-/* 尾三角：仅挂在最后一条（最靠近头部）气泡，从朝向头部的一侧边缘水平
-   指向头部，避免多条气泡堆叠时每条都长尾巴 */
-.bubbles--left .bubble:last-child::after {
-  content: "";
-  position: absolute;
-  left: 100%;
-  top: 50%;
-  transform: translateY(-50%);
-  border-style: solid;
-  border-width: 5px 0 5px 7px;
-  border-color: transparent transparent transparent rgba(255, 250, 247, 0.92);
-}
-
-.bubbles--right .bubble:last-child::after {
-  content: "";
-  position: absolute;
-  right: 100%;
-  top: 50%;
-  transform: translateY(-50%);
-  border-style: solid;
-  border-width: 5px 7px 5px 0;
-  border-color: transparent rgba(255, 250, 247, 0.92) transparent transparent;
-}
-
-/* 上一条回复的折叠预览：半透明、只显示前两行，点击展开全文（aria-expanded）。
-   line-clamp 需要 white-space: normal（覆写 .bubble 的 pre-wrap）；展开态
-   解除截断并改由 .bubble__body 内部滚动，保护气泡自身的圆角与阴影 */
-.bubble--prev {
-  opacity: 0.72;
-  cursor: pointer;
-}
-
-.bubble--prev .bubble__body {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: normal;
-}
-
-.bubble--prev.bubble--expanded {
-  opacity: 1;
-}
-
-.bubble--prev.bubble--expanded .bubble__body {
-  display: block;
-  -webkit-line-clamp: unset;
-  max-height: 140px;
-  overflow-y: auto;
-}
-
-.bubble__cursor {
-  display: inline-block;
-  margin-left: 1px;
-  animation: blink 1s steps(1) infinite;
-}
-
-@keyframes blink {
-  50% {
+@keyframes bubble-bloom-left {
+  from {
     opacity: 0;
+    transform: translateX(8px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes bubble-exit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble,
+  .bubbles--exiting .bubble,
+  .bubble__dots > span {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }
 
@@ -369,25 +650,22 @@ body {
   color: #c0392b;
 }
 
-/* ---- 工具调用呈现与危险确认（M1-S4，6.5/6.6）：贴气泡区下方 ---- */
+/* ---- 工具调用呈现与危险确认（M1-S4，6.5/6.6）：顺排在侧翼气泡下方 ---- */
 .tool-activity {
-  position: absolute;
-  top: calc(var(--bubble-top, 100px) + 8px);
-  width: clamp(64px, calc(50% - var(--head-gap, 24px) - 4px), 200px);
+  width: 100%;
+  max-width: 248px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  z-index: 6; /* 高于气泡层：确认框不可被气泡遮挡 */
+  z-index: 6;
+  pointer-events: auto;
 }
 
-.bubbles--left ~ .tool-activity,
-.app:has(.bubbles--left) .tool-activity {
-  right: calc(50% + var(--head-gap, 24px));
+.app__wing--left .tool-activity {
   align-items: flex-end;
 }
 
-.app:has(.bubbles--right) .tool-activity {
-  left: calc(50% + var(--head-gap, 24px));
+.app__wing--right .tool-activity {
   align-items: flex-start;
 }
 
@@ -828,25 +1106,35 @@ body {
 .bubble-quick {
   display: flex;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 2px;
+  align-self: flex-start;
+  pointer-events: auto;
+  animation: bubble-bloom-right 0.22s ease-out;
+}
+
+.bubbles--left .bubble-quick {
   align-self: flex-end;
-  animation: bubble-enter 0.25s ease-out;
+  animation-name: bubble-bloom-left;
 }
 
 .bubble-quick__btn {
-  padding: 3px 10px;
-  font-size: 11.5px;
+  padding: 5px 12px;
+  font-size: 12px;
   line-height: 1.4;
   border-radius: 999px;
-  border: 1px solid rgba(243, 227, 231, 0.85);
-  background: rgba(255, 250, 247, 0.9);
-  color: var(--ink);
+  border: 1px solid rgba(232, 211, 217, 0.85);
+  background: rgba(255, 252, 249, 0.94);
+  box-shadow: 0 4px 12px rgba(42, 28, 36, 0.1);
+  color: #4b3a42;
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition:
+    background 0.15s ease,
+    transform 0.12s ease;
 }
 
 .bubble-quick__btn:hover {
-  background: rgba(247, 236, 240, 1);
+  background: #fff5f8;
+  color: #2d232a;
 }
 
 .bubble-quick__btn:active {

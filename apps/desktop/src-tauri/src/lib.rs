@@ -14,6 +14,7 @@ mod diagnostics;
 mod drag_motion;
 mod focus;
 mod idle;
+mod power_events;
 mod runtime;
 mod selfstate;
 mod sidecar;
@@ -79,6 +80,9 @@ pub fn run() {
             // 托盘「退出 Mochi」：前端 emit 事件（无命令 ACL 负担，ADR-0001）
             let quit_handle = app.handle().clone();
             app.listen(TRAY_QUIT_EVENT, move |_event| quit_handle.exit(0));
+
+            // 跨平台系统休眠/合盖唤醒监听（阶段 I1：支撑“重逢打招呼”）
+            power_events::start_monitor(app.handle().clone());
 
             // dev：尝试拉起 uv + uvicorn；release：拉起打包产物并监督重启（1.2）
             if cfg!(debug_assertions) {

@@ -32,6 +32,7 @@ import { SpeechBubbleArea } from "./components/SpeechBubbleArea";
 import { ToolActivity } from "./components/ToolActivity";
 import { resolveWsUrl, useMochiConnection } from "./hooks/useMochiConnection";
 import { useAppUpdateChecks } from "./hooks/useAppUpdateChecks";
+import { useBubbleSide } from "./hooks/useBubbleSide";
 import { useSettingsHydration } from "./hooks/useSettingsHydration";
 import { useSidecarStatus } from "./hooks/useSidecarStatus";
 import { useTTS } from "./hooks/useTTS";
@@ -40,9 +41,14 @@ import { microAudio } from "./character/microAudio";
 import { useI18n } from "./i18n";
 import { applyCharacterLayout } from "./layout/applyWindowLayout";
 import {
+  BUBBLE_WING_WIDTH,
   FALLBACK_LAYOUT,
+  computeBubbleWingLayout,
+  computeBubbleWingOverlap,
   computeCharacterLayout,
   computeHybridWindowLayout,
+  resolveWingAnchorX,
+  type BubbleWingSide,
   type CharacterLayout,
 } from "./layout/characterLayout";
 import type { HybridViewMode } from "./character/live2d/live2dParamMapper";
@@ -61,6 +67,19 @@ import { setupTray } from "./tray";
 
 /** 是否运行于 Tauri 桌面 runtime（dev:web 等浏览器环境无此对象）。 */
 const IS_TAURI = "__TAURI_INTERNALS__" in window;
+
+/** 窗口内可交互 UI 选择器：其余透明区域（包括拓宽后的侧翼空白区）一律鼠标穿透到底层桌面。 */
+const INTERACTIVE_UI_SELECTOR = [
+  ".bubble",
+  ".bubble-quick",
+  ".app__dock",
+  ".tool-activity",
+  ".character-menu",
+  ".character-menu-backdrop",
+  ".live2d-mode-pill",
+  ".settings-overlay",
+  ".settings",
+].join(", ");
 
 export default function App() {
   useAppUpdateChecks();
@@ -86,13 +105,25 @@ export default function App() {
   const onboardingPrompted = useRef(false);
 
   // 布局倒置：角色尺寸是窗口尺寸的事实源。初始兜底布局，模型加载完成
-  // 切换为按模型包围盒推导的布局，并随混合态（ambient/companion）动态扩展与锚定同步 OS 窗口
+  // 切换为按模型包围盒推导的布局，并随混合态（ambient/companion）及方案 B
+  // 侧翼气泡显隐动态扩展与单边定锚同步 OS 窗口（角色列原地不动，零跳动）
   const [baseLayout, setBaseLayout] = useState<CharacterLayout>(FALLBACK_LAYOUT);
   const [hybridMode, setHybridMode] = useState<HybridViewMode>("ambient");
-  const layout = useMemo(
+  const [bubbleVisible, setBubbleVisible] = useState(false);
+  const hasToolActivity = useConversation(
+    (s) => s.toolCalls.length > 0 || s.pendingConfirm !== null,
+  );
+  const wingOpen = bubbleVisible || hasToolActivity;
+  const bubbleSide = useBubbleSide(wingOpen);
+  const hybridLayout = useMemo(
     () => computeHybridWindowLayout(baseLayout, hybridMode),
     [baseLayout, hybridMode],
   );
+  const layout = useMemo(
+    () => computeBubbleWingLayout(hybridLayout, wingOpen ? bubbleSide : "none"),
+    [hybridLayout, wingOpen, bubbleSide],
+  );
+  const prevWingRef = useRef<BubbleWingSide>("none");
   const handleStageFallback = useCallback(() => setBaseLayout(FALLBACK_LAYOUT), []);
   const handleLive2DModelReady = useCallback(
     (modelWidth: number, modelHeight: number) =>
@@ -119,22 +150,24 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
-    void applyCharacterLayout(layout).catch(() => undefined);
+    const anchorX = resolveWingAnchorX(prevWingRef.current, layout.wing);
+    prevWingRef.current = layout.wing;
+    void applyCharacterLayout(layout, anchorX).catch(() => undefined);
   }, [layout]);
 
-  // 点击区域收敛：角色本体命中判定由 VrmStage 提供；窗口内其余 UI（dock/气泡/菜单）始终可交互，透明区域穿透
+  // 点击区域收敛：仅实际可见 UI 与角色本体命中区拦截鼠标，其余透明区域（含侧翼空白区）全部穿透到底层桌面
   const characterHitRef = useRef<(x: number, y: number) => boolean>(() => true);
   const handleHitTestReady = useCallback((hit: ((x: number, y: number) => boolean) | null) => {
     characterHitRef.current = hit ?? (() => true);
   }, []);
   const interactiveAt = useCallback((x: number, y: number) => {
     const el = document.elementFromPoint(x, y);
-    if (!el) return true;
-    // 角色舞台内：交由模型命中判定；其余元素（dock/输入条/气泡/菜单）均保留交互
-    if (el instanceof HTMLElement && el.closest(".character-stage")) {
+    if (!el || !(el instanceof Element)) return false;
+    if (el.closest(INTERACTIVE_UI_SELECTOR)) return true;
+    if (el.closest(".character-stage")) {
       return characterHitRef.current(x, y);
     }
-    return true;
+    return false;
   }, []);
   useCursorPassthrough(interactiveAt);
 
@@ -283,13 +316,18 @@ export default function App() {
     }
   };
 
+  const wingOverlap = computeBubbleWingOverlap(layout, hybridMode);
+
   return (
     <main
-      className="app"
+      className={`app app--wing-${layout.wing}`}
       style={
         {
           "--bubble-top": `${layout.bubbleTop}px`,
           "--head-gap": `${layout.headGap}px`,
+          "--char-col-w": `${layout.charColW}px`,
+          "--bubble-wing-w": `${BUBBLE_WING_WIDTH}px`,
+          "--wing-overlap": `${wingOverlap}px`,
           // 浏览器环境 OS resize no-op：布局尺寸直接落到 .app 并页面居中，
           // 降级视图与桌面小部件一致（否则 100vh 画布底边对齐致角色贴底）；
           // 桌面端不设内联尺寸，仍由 applyCharacterLayout 同步 OS 窗口
@@ -297,53 +335,64 @@ export default function App() {
         } as CSSProperties
       }
     >
-      {/* 角色舞台：拖拽改由命中角色后自绘 startDragging（点击区域收敛，
-          透明区域不再拖窗/唤起；窗口层透明区鼠标穿透见 useCursorPassthrough）。
-          气泡区放在拖拽区外，避免点击气泡误触发拖动 */}
-      <div className="app__stage">
-        <Live2DStage
-          modelUrl={
-            activeSkin
-              ? resolveSkinModelUrl(activeSkin)
-              : LIVE2D_SAMPLE_URLS[stagePrefs.live2dSample]
-          }
-          skinLabel={activeSkin ? activeSkin.name : stagePrefs.live2dSample}
-          interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
-          onActivate={() => setChatOpen(true)}
-          onContextMenu={(x, y) => setMenu({ x, y })}
-          onModelReady={handleLive2DModelReady}
-          onFallback={handleStageFallback}
-          onHitTestReady={handleHitTestReady}
-          onHybridModeChange={setHybridMode}
-        />
-      </div>
-      <SpeechBubbleArea onRespondIntent={respondIntent} />
-      <ToolActivity confirmTool={confirmTool} onStop={cancelRun} />
-
-      {/* 底部 dock 槽位：状态文案与输入条共享同一位置、互斥显示 */}
-      <div className="app__dock">
-        {chatOpen ? (
-          <ChatToggle
-            open={chatOpen}
-            onOpenChange={setChatOpen}
-            onSend={sendText}
-            onCancel={cancelRun}
+      {/* 角色列：宽度恒定为 charColW，气泡翼展开/收拢时 Live2D 画布像素尺寸零抖动 */}
+      <div className="app__character-col">
+        {/* 角色舞台：拖拽改由命中角色后自绘 startDragging（点击区域收敛，
+            透明区域不再拖窗/唤起；窗口层透明区鼠标穿透见 useCursorPassthrough）。
+            气泡区放在侧翼容器内，避免点击气泡误触发拖动 */}
+        <div className="app__stage">
+          <Live2DStage
+            modelUrl={
+              activeSkin
+                ? resolveSkinModelUrl(activeSkin)
+                : LIVE2D_SAMPLE_URLS[stagePrefs.live2dSample]
+            }
+            skinLabel={activeSkin ? activeSkin.name : stagePrefs.live2dSample}
+            interactionOpen={chatOpen || menu !== null || inlinePanel !== null}
+            onActivate={() => setChatOpen(true)}
+            onContextMenu={(x, y) => setMenu({ x, y })}
+            onModelReady={handleLive2DModelReady}
+            onFallback={handleStageFallback}
+            onHitTestReady={handleHitTestReady}
+            onHybridModeChange={setHybridMode}
           />
-        ) : (
-          <footer
-            className={`app__status ${sidecarHint ? "app__status--error" : `app__status--${status}`}`}
-          >
-            {sidecarHint ??
-              (status === "connected"
-                ? onboardingDone === false
-                  ? t("status.setupPending")
-                  : t("status.connected")
-                : status === "connecting"
-                  ? t("status.connecting")
-                  : t("status.disconnected"))}
-          </footer>
-        )}
+        </div>
+
+        {/* 底部 dock 槽位：状态文案与输入条共享同一位置、互斥显示 */}
+        <div className="app__dock">
+          {chatOpen ? (
+            <ChatToggle
+              open={chatOpen}
+              onOpenChange={setChatOpen}
+              onSend={sendText}
+              onCancel={cancelRun}
+            />
+          ) : (
+            <footer
+              className={`app__status ${sidecarHint ? "app__status--error" : `app__status--${status}`}`}
+            >
+              {sidecarHint ??
+                (status === "connected"
+                  ? onboardingDone === false
+                    ? t("status.setupPending")
+                    : t("status.connected")
+                  : status === "connecting"
+                    ? t("status.connecting")
+                    : t("status.disconnected"))}
+            </footer>
+          )}
+        </div>
       </div>
+
+      {/* 方案 B 透明侧翼：仅承托对话气泡与工具活动卡，其余空白区域完全鼠标穿透 */}
+      <aside className={`app__wing app__wing--${bubbleSide}`} aria-label="Mochi 对话区">
+        <SpeechBubbleArea
+          side={bubbleSide}
+          onRespondIntent={respondIntent}
+          onVisibleChange={setBubbleVisible}
+        />
+        <ToolActivity confirmTool={confirmTool} onStop={cancelRun} />
+      </aside>
 
       {/* 右键上下文菜单（M1-CTX）：仍在光标处弹出，选中后打开面板独立窗口 */}
       {menu ? (
