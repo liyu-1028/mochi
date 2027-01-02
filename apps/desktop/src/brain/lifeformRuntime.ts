@@ -87,6 +87,8 @@ export class LifeformRuntime {
   private eventSeq = 0;
   private offlineSummary: string | null = null;
   private lastEmotion: EmotionSample;
+  /** 记录自上次 1Hz stepDecision 以来已由高频 stepFrame 推进过的情绪时长（秒），消除双重积分 */
+  private frameEmotionSteppedSec = 0;
 
   // 五阶段反应链控制状态
   private reflexLockUntilMs = 0;
@@ -622,7 +624,13 @@ export class LifeformRuntime {
     }
 
     const effParams = resolveEffectiveParams(this.state.personality);
-    this.lastEmotion = this.emotionField.step(1);
+    const remainingEmotionSec = Math.max(0, 1 - this.frameEmotionSteppedSec);
+    this.frameEmotionSteppedSec = 0;
+    if (remainingEmotionSec > 1e-4) {
+      this.lastEmotion = this.emotionField.step(remainingEmotionSec);
+    } else {
+      this.lastEmotion = this.emotionField.sample();
+    }
     this.state.mood = { fast: this.lastEmotion.fast, slow: this.lastEmotion.slow };
     this.state.lastSeenAtMs = nowMs;
 
@@ -712,6 +720,7 @@ export class LifeformRuntime {
       this.lastPageSoundAt = nowMs;
       this.playSound("page_turn", nowMs);
     }
+    this.frameEmotionSteppedSec += Math.max(0, dtSec);
     this.lastEmotion = this.emotionField.step(dtSec);
     return this.buildFrameState(snap);
   }

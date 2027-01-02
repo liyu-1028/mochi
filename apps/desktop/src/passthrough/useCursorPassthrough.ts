@@ -7,22 +7,18 @@
  *   - 命中角色本体 / dock / 气泡 / 菜单等 UI → 正常接收事件；
  *   - 处于透明区域 → setIgnoreCursorEvents(true)，点击穿透到桌面。
  *
- * 为何轮询而非 mousemove：Tauri 的 setIgnoreCursorEvents 无 forward 选项
- * （macOS 转发 mousemove），窗口一旦忽略事件就收不到 mousemove，无法感知
- * 光标回到角色上；轮询 cursorPosition（全局坐标）在忽略状态下依然可用，
- * 两平台行为一致。60ms 间隔 + 矩形缓存（拖动中每 tick 刷新）平衡时延与 IPC。
- *
  * 浏览器环境（dev:web 无 Tauri runtime）整体 no-op。
- * 光标不在窗口内或按住鼠标（拖拽/输入中）时不做切换，避免交互中途被穿透。
  */
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
 import { reportCursor, toWindowPoint } from "./cursorTracker";
 
 /** 轮询间隔（ms）：穿透切换时延上限。 */
 const POLL_MS = 60;
-/** 窗口矩形缓存寿命（ms）：位置只在拖动/移动时变化，光标在窗内时逐 tick 刷新。 */
-const RECT_REFRESH_MS = 400;
+/** 窗口矩形缓存寿命（ms）：移动/缩放事件主动失效，周期性兜底刷新。 */
+const RECT_REFRESH_MS = 600;
+/** 连续硬错误上限：瞬时 IPC 抖动不永久停用，连续失败才停轮询并兜底恢复接收。 */
+const MAX_CONSECUTIVE_FAILURES = 5;
 
 interface WindowRect {
   x: number;
@@ -34,20 +30,25 @@ interface WindowRect {
 }
 
 export function useCursorPassthrough(getInteractiveAt: (x: number, y: number) => boolean): void {
+  const interactiveRef = useRef(getInteractiveAt);
+  interactiveRef.current = getInteractiveAt;
+
   useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
     const win = getCurrentWindow();
-    let ignoring = false;
-    let hardFailed = false; // setIgnoreCursorEvents 硬错误（如权限缺失）后停轮询
+    let appliedIgnoring = false;
+    let desiredIgnoring = false;
+    let syncing = false;
+    let tickInFlight = false;
+    let consecutiveFailures = 0;
+    let hardFailed = false;
     let rect: WindowRect | null = null;
     let buttonsDown = 0;
+    let toggles = 0;
 
     const onDown = () => {
       buttonsDown = 1;
     };
-    // 单鼠标语义：pointerup 即全部释放（直接归零而非递减）——拖拽会话可能
-    // 吞掉拖动结束的 mouseup，若用计数去递减会永久卡在“按住”而禁用穿透；
-    // 归零写法下一次真实点击的 up 即可自愈
     const onUp = () => {
       buttonsDown = 0;
     };
@@ -59,94 +60,125 @@ export function useCursorPassthrough(getInteractiveAt: (x: number, y: number) =>
     window.addEventListener("pointercancel", onUp, true);
     window.addEventListener("blur", onBlur);
 
-    const setIgnoring = async (next: boolean) => {
-      if (next === ignoring) return;
+    // 窗口位置/尺寸变化时主动使几何缓存失效，避免光标在窗内常态悬浮时高频重复 IPC
+    const unlistenMoved = win.onMoved(() => {
+      rect = null;
+    });
+    const unlistenResized = win.onResized(() => {
+      rect = null;
+    });
+
+    const syncIgnoring = async () => {
+      if (syncing || hardFailed) return;
+      syncing = true;
       try {
-        await win.setIgnoreCursorEvents(next);
-        ignoring = next;
-        toggles += 1;
-        console.info(`[mochi] 鼠标穿透：${next ? "放行透明区（穿透）" : "恢复接收（角色/UI）"}`);
+        while (!hardFailed && appliedIgnoring !== desiredIgnoring) {
+          const target = desiredIgnoring;
+          await win.setIgnoreCursorEvents(target);
+          appliedIgnoring = target;
+          consecutiveFailures = 0;
+          toggles += 1;
+        }
       } catch (err) {
-        // 权限缺失等硬错误只告警一次，避免轮询刷屏；之后停轮询
-        console.error("[mochi] 鼠标穿透切换失败（检查 capabilities 权限）：", err);
-        hardFailed = true;
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+          console.error("[mochi] 鼠标穿透连续切换失败，停止轮询并恢复接收：", err);
+          hardFailed = true;
+          appliedIgnoring = false;
+          desiredIgnoring = false;
+          void win.setIgnoreCursorEvents(false).catch(() => {});
+        }
+      } finally {
+        syncing = false;
       }
     };
 
-    // §诊断：每 tick 发布状态（devtools 控制台读 __mochiPassthrough，
-    // 同 __mochiStats 模式）；toggles 恒 0 = 穿透从未触发，指向掩码/判定问题
-    let toggles = 0;
-    let lastEval: Record<string, unknown> | null = null;
+    const setIgnoring = (next: boolean) => {
+      desiredIgnoring = next;
+      if (desiredIgnoring !== appliedIgnoring) {
+        void syncIgnoring();
+      }
+    };
+
     const publishDebug = (
       cur: { x: number; y: number },
       r: WindowRect,
       interactive: boolean | null,
     ) => {
-      lastEval = {
+      (window as unknown as { __mochiPassthrough?: unknown }).__mochiPassthrough = {
         cursor: cur,
         winRect: r,
         local: toWindowPoint(cur, r),
         interactive,
-        ignoring,
+        ignoring: desiredIgnoring,
+        appliedIgnoring,
         toggles,
         hardFailed,
         buttonsDown,
         at: performance.now(),
       };
-      (window as unknown as { __mochiPassthrough?: unknown }).__mochiPassthrough = lastEval;
     };
 
     const refreshRect = async (now: number): Promise<WindowRect> => {
       const [factor, pos, size] = await Promise.all([
         win.scaleFactor(),
-        win.outerPosition(),
-        win.outerSize(),
+        win.innerPosition(),
+        win.innerSize(),
       ]);
-      // 无边框透明窗口 outer ≈ client；物理尺寸/坐标除以 factor 回逻辑 px
       rect = { x: pos.x, y: pos.y, w: size.width, h: size.height, factor, at: now };
       return rect;
     };
 
     const tick = async () => {
-      if (hardFailed) return;
+      if (hardFailed || tickInFlight) return;
+      tickInFlight = true;
       try {
         const now = performance.now();
         const cur = await cursorPosition();
-        // 缓存命中策略：无缓存/已过期/光标在窗内（拖动中位置逐帧变）→ 刷新；
-        // 光标在窗外的短窗口内用缓存即可（下一步本就早退）
         const fresh = rect && now - rect.at <= RECT_REFRESH_MS ? rect : null;
-        const r = fresh && !inside(fresh, cur) ? fresh : await refreshRect(now);
-        // 追鼠标事实源：无条件上报（窗外坐标可为负/越界，消费方 normalizeGaze
-        // clamp 到 ±1——角色保持朝窗外光标方向看）；拖拽中上报无害且更跟手
+        // 仅在缓存过期或拖拽按住中才重新拉取窗口几何，消除窗内悬停每 tick 3 次多余 IPC
+        const r = fresh && buttonsDown === 0 ? fresh : await refreshRect(now);
         const local = toWindowPoint(cur, r);
         reportCursor(local.x, local.y);
         if (!inside(r, cur)) {
-          void setIgnoring(false); // 窗外：恢复接收，避免状态悬挂
+          // 光标已在窗外：窗外松开鼠标或 startDragging 吞掉 pointerup 时在此自愈归零
+          buttonsDown = 0;
+          setIgnoring(false);
           publishDebug(cur, r, null);
           return;
         }
-        if (buttonsDown > 0) return; // 拖拽/按住中不切换
-        const interactive = getInteractiveAt(local.x, local.y);
+        if (buttonsDown > 0) return;
+        let interactive = true;
+        try {
+          interactive = interactiveRef.current(local.x, local.y);
+        } catch (cbErr) {
+          console.warn("[mochi] 鼠标穿透命中回调异常，保守恢复接收：", cbErr);
+          interactive = true;
+        }
         publishDebug(cur, r, interactive);
-        void setIgnoring(!interactive);
+        setIgnoring(!interactive);
       } catch {
-        // IPC 失败：跳过本 tick
+        // 单 tick IPC 异常：跳过本轮
+      } finally {
+        tickInFlight = false;
       }
     };
 
     const timer = window.setInterval(() => {
       void tick();
     }, POLL_MS);
+
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("pointerdown", onDown, true);
       window.removeEventListener("pointerup", onUp, true);
       window.removeEventListener("pointercancel", onUp, true);
       window.removeEventListener("blur", onBlur);
-      // 卸载必恢复接收，避免窗口永久穿透不可交互
+      void unlistenMoved.then((fn) => fn()).catch(() => {});
+      void unlistenResized.then((fn) => fn()).catch(() => {});
       void win.setIgnoreCursorEvents(false).catch(() => {});
     };
-  }, [getInteractiveAt]);
+  }, []);
 }
 
 function inside(r: WindowRect, p: { x: number; y: number }): boolean {

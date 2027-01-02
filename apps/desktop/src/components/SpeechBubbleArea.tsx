@@ -52,12 +52,14 @@ export interface ParsedBubbleContent {
 const LEADING_NOTE_RE = /^\s*[（(]([^（）()\n]{1,6})[）)]\s*/;
 const TRAILING_NOTE_RE = /\s*[（(]([^（）()\n]{1,6})[）)]\s*$/;
 const TECHNICAL_NOTE_RE = /[/:=@#{}[\]<>$\\`：，。！？、；]|https?|www\.|^\d+(?:\.\d+)?$/;
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
 
 function isStageNoteCandidate(raw: string): boolean {
   const trimmed = raw.trim();
-  // 舞台动作注记通常极短（≤6 字，如「微笑」「轻轻挥手」）；更长或带句读标点一律保留在正文
+  // 舞台动作注记通常极短（≤6 字中文，如「微笑」「轻轻挥手」）；英文缩写如 (ok)/(PS) 或技术括号保留在正文
   if (!trimmed || trimmed.length > 6) return false;
   if (TECHNICAL_NOTE_RE.test(trimmed)) return false;
+  if (!CJK_CHAR_RE.test(trimmed)) return false;
   return true;
 }
 
@@ -145,15 +147,32 @@ export function SpeechBubbleArea({
     }
   }, [latestId]);
 
+  // 主动陪伴意图（companion.intent）不一定会产生新的 assistant messageId：
+  // 气泡已自动隐藏后若有快捷操作条到达，必须复位 hidden 使其可达
+  useEffect(() => {
+    if (hasQuickBar) {
+      setHidden(false);
+    }
+  }, [hasQuickBar]);
+
   useEffect(() => {
     setShowPrev(false);
   }, [prevId]);
 
-  // 自动隐藏计时：流式输出中、TTS 合成/播报中或鼠标悬停时不倒计时；播报收口后再按字数估算阅读时长
+  // 自动隐藏计时：流式输出中、TTS 合成/播报中、鼠标悬停或存在待回应快捷操作条时不倒计时
   useEffect(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     hideTimerRef.current = null;
-    if (latestId === undefined || hidden || hovered || latestStreaming || ttsActive) return;
+    if (
+      latestId === undefined ||
+      hidden ||
+      hovered ||
+      latestStreaming ||
+      ttsActive ||
+      hasQuickBar
+    ) {
+      return;
+    }
     const readingText =
       showPrev && prevText ? `${prevText} ${latestText ?? ""}` : (latestText ?? "");
     const delay = computeHideDelay(readingText);
@@ -162,7 +181,17 @@ export function SpeechBubbleArea({
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
     };
-  }, [latestId, latestText, latestStreaming, ttsActive, prevText, hidden, hovered, showPrev]);
+  }, [
+    latestId,
+    latestText,
+    latestStreaming,
+    ttsActive,
+    prevText,
+    hidden,
+    hovered,
+    showPrev,
+    hasQuickBar,
+  ]);
 
   const active = !hidden && (latest !== undefined || hasQuickBar);
 
@@ -236,7 +265,7 @@ export function quickReplyLabel(q: "later" | "dismiss"): string {
 export function shouldShowQuickBar(
   pending: { action: string; quickReplies: string[] } | null,
 ): boolean {
-  return pending !== null && pending.quickReplies.length > 0;
+  return pending !== null && pending.action === "ask" && pending.quickReplies.length > 0;
 }
 
 export interface ContextualQuickReply {

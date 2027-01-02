@@ -217,38 +217,127 @@ export function evaluateCueDelta(actionId: string, u: number): Live2DCueDelta {
         mouthFormAdd: 0.45 * env,
       };
     }
+    case "look_around": {
+      const sweep = Math.sin(u * Math.PI * 2) * env;
+      return {
+        angleX: 11 * sweep,
+        angleY: 3 * env,
+        bodyX: 3 * sweep,
+      };
+    }
+    case "listen":
+      return {
+        angleZ: 5 * env,
+        angleY: 3 * env,
+        browLYAdd: 0.25 * env,
+        browRYAdd: 0.25 * env,
+      };
+    case "type": {
+      const tap = Math.sin(u * Math.PI * 6) * env;
+      return {
+        angleY: -6 * env,
+        bodyY: -2 * env + 0.8 * tap,
+      };
+    }
     default:
       return {};
   }
 }
 
+const CUE_CROSSFADE_SEC = 0.18;
+
+function scaleCueDelta(d: Live2DCueDelta, w: number): Live2DCueDelta {
+  return {
+    angleX: (d.angleX ?? 0) * w,
+    angleY: (d.angleY ?? 0) * w,
+    angleZ: (d.angleZ ?? 0) * w,
+    bodyX: (d.bodyX ?? 0) * w,
+    bodyY: (d.bodyY ?? 0) * w,
+    bodyZ: (d.bodyZ ?? 0) * w,
+    eyeLOpenMul: 1 - (1 - (d.eyeLOpenMul ?? 1)) * w,
+    eyeROpenMul: 1 - (1 - (d.eyeROpenMul ?? 1)) * w,
+    eyeLSmileAdd: (d.eyeLSmileAdd ?? 0) * w,
+    eyeRSmileAdd: (d.eyeRSmileAdd ?? 0) * w,
+    browLYAdd: (d.browLYAdd ?? 0) * w,
+    browRYAdd: (d.browRYAdd ?? 0) * w,
+    browAngleAdd: (d.browAngleAdd ?? 0) * w,
+    mouthFormAdd: (d.mouthFormAdd ?? 0) * w,
+    mouthAngryAdd: (d.mouthAngryAdd ?? 0) * w,
+    cheekAdd: (d.cheekAdd ?? 0) * w,
+    eyeEffectAdd: (d.eyeEffectAdd ?? 0) * w,
+  };
+}
+
+function blendCueDeltas(a: Live2DCueDelta, b: Live2DCueDelta): Live2DCueDelta {
+  return {
+    angleX: (a.angleX ?? 0) + (b.angleX ?? 0),
+    angleY: (a.angleY ?? 0) + (b.angleY ?? 0),
+    angleZ: (a.angleZ ?? 0) + (b.angleZ ?? 0),
+    bodyX: (a.bodyX ?? 0) + (b.bodyX ?? 0),
+    bodyY: (a.bodyY ?? 0) + (b.bodyY ?? 0),
+    bodyZ: (a.bodyZ ?? 0) + (b.bodyZ ?? 0),
+    eyeLOpenMul: (a.eyeLOpenMul ?? 1) * (b.eyeLOpenMul ?? 1),
+    eyeROpenMul: (a.eyeROpenMul ?? 1) * (b.eyeROpenMul ?? 1),
+    eyeLSmileAdd: (a.eyeLSmileAdd ?? 0) + (b.eyeLSmileAdd ?? 0),
+    eyeRSmileAdd: (a.eyeRSmileAdd ?? 0) + (b.eyeRSmileAdd ?? 0),
+    browLYAdd: (a.browLYAdd ?? 0) + (b.browLYAdd ?? 0),
+    browRYAdd: (a.browRYAdd ?? 0) + (b.browRYAdd ?? 0),
+    browAngleAdd: (a.browAngleAdd ?? 0) + (b.browAngleAdd ?? 0),
+    mouthFormAdd: (a.mouthFormAdd ?? 0) + (b.mouthFormAdd ?? 0),
+    mouthAngryAdd: (a.mouthAngryAdd ?? 0) + (b.mouthAngryAdd ?? 0),
+    cheekAdd: (a.cheekAdd ?? 0) + (b.cheekAdd ?? 0),
+    eyeEffectAdd: (a.eyeEffectAdd ?? 0) + (b.eyeEffectAdd ?? 0),
+  };
+}
+
 export class Live2DCuePlayer {
   private active: ActiveCue | null = null;
+  private fading: { snapshot: Live2DCueDelta; elapsedSec: number } | null = null;
 
   get currentActionId(): string | null {
     return this.active?.actionId ?? null;
   }
 
-  trigger(actionId: string): void {
-    if (!actionId || actionId === "idle_neutral") return;
+  trigger(actionId: string): boolean {
+    if (!actionId || actionId === "idle_neutral") return false;
     // 同一动作在播时忽略重复触发，避免包络归零导致姿态抽搐
-    if (this.active?.actionId === actionId) return;
+    if (this.active?.actionId === actionId) return false;
+    if (this.active) {
+      const prevU = clamp(this.active.elapsedSec / this.active.durationSec, 0, 1);
+      this.fading = {
+        snapshot: evaluateCueDelta(this.active.actionId, prevU),
+        elapsedSec: 0,
+      };
+    }
     this.active = {
       actionId,
       elapsedSec: 0,
       durationSec: CUE_DURATIONS_SEC[actionId] ?? 1.2,
     };
+    return true;
   }
 
   step(dtSec: number): Live2DCueDelta | null {
-    if (!this.active) return null;
-    this.active.elapsedSec += Math.max(0, dtSec);
+    const dt = Number.isFinite(dtSec) ? Math.max(0, dtSec) : 0;
+    let fadeDelta: Live2DCueDelta | null = null;
+    if (this.fading) {
+      this.fading.elapsedSec += dt;
+      if (this.fading.elapsedSec >= CUE_CROSSFADE_SEC) {
+        this.fading = null;
+      } else {
+        const w = 1 - this.fading.elapsedSec / CUE_CROSSFADE_SEC;
+        fadeDelta = scaleCueDelta(this.fading.snapshot, w);
+      }
+    }
+    if (!this.active) return fadeDelta;
+    this.active.elapsedSec += dt;
     if (this.active.elapsedSec >= this.active.durationSec) {
       this.active = null;
-      return null;
+      return fadeDelta;
     }
     const u = this.active.elapsedSec / this.active.durationSec;
-    return evaluateCueDelta(this.active.actionId, u);
+    const curDelta = evaluateCueDelta(this.active.actionId, u);
+    return fadeDelta ? blendCueDeltas(curDelta, fadeDelta) : curDelta;
   }
 }
 

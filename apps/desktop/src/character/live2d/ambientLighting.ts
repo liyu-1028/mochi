@@ -8,6 +8,7 @@
  * - 深夜（21–04）：低眩光护眼台灯暖光。
  * 同时根据情绪愉悦度与拒绝态微调状态点与细微边光，不花哨、不抢焦点。
  */
+import type { BodyStateSnapshot } from "@mochi/protocol";
 import type { PadVector } from "../../api/selfStateClient";
 
 export type CircadianPhase = "dawn" | "day" | "dusk" | "night";
@@ -23,6 +24,7 @@ export interface AmbientAtmosphere {
 }
 
 export function resolveCircadianPhase(hour: number): CircadianPhase {
+  if (!Number.isFinite(hour)) return "day";
   const h = ((Math.floor(hour) % 24) + 24) % 24;
   if (h >= 5 && h < 9) return "dawn";
   if (h >= 9 && h < 17) return "day";
@@ -67,7 +69,7 @@ const BASE_PALETTE: Record<
 export function computeAmbientAtmosphere(
   hour: number,
   pad: PadVector,
-  refusing: "none" | "tired" | "annoyed",
+  refusing: BodyStateSnapshot["refusing"],
 ): AmbientAtmosphere {
   const phase = resolveCircadianPhase(hour);
   const base = BASE_PALETTE[phase];

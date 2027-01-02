@@ -57,6 +57,7 @@ function ensureCubismCoreLoaded(): Promise<void> {
       };
       script.onerror = () => {
         cubismCorePromise = null;
+        script.remove();
         reject(
           new Error("无法加载 /live2d/live2dcubismcore.min.js（请先运行 pnpm assets:live2d）"),
         );
@@ -117,6 +118,7 @@ export class Live2DDriver {
   private curX = 0;
   private curY = 0;
   private disposed = false;
+  private detachBeforeModelUpdate: (() => void) | null = null;
 
   constructor(container: HTMLElement) {
     const width = Math.max(1, container.clientWidth || 320);
@@ -132,8 +134,6 @@ export class Live2DDriver {
       powerPreference: "low-power",
     });
     const view = this.app.view as HTMLCanvasElement;
-    view.style.width = "100%";
-    view.style.height = "100%";
     view.style.display = "block";
     container.appendChild(view);
   }
@@ -156,6 +156,8 @@ export class Live2DDriver {
     if (this.disposed) throw new Error("Live2DDriver disposed during runtime load");
 
     if (this.model) {
+      this.detachBeforeModelUpdate?.();
+      this.detachBeforeModelUpdate = null;
       this.app.stage.removeChild(this.model as unknown as PIXI.DisplayObject);
       this.model.destroy({ texture: true, baseTexture: true });
       this.model = null;
@@ -196,7 +198,7 @@ export class Live2DDriver {
 
     const paramEntries = Object.entries(caps.paramMap) as Array<[keyof Live2DParamValues, string]>;
 
-    internal.on("beforeModelUpdate", () => {
+    const onBeforeModelUpdate = () => {
       if (!this.pendingParams) return;
       const core = internal.coreModel;
       for (const [canonicalKey, actualId] of paramEntries) {
@@ -207,7 +209,10 @@ export class Live2DDriver {
       }
       // 关键：在所有生命参数写完之后再跑原生发丝/衣物物理求解
       this.physicsRef?.evaluate(core, this.lastDtSec);
-    });
+    };
+    this.detachBeforeModelUpdate?.();
+    this.detachBeforeModelUpdate = () => internal.off?.("beforeModelUpdate", onBeforeModelUpdate);
+    internal.on("beforeModelUpdate", onBeforeModelUpdate);
 
     model.anchor.set(0.5, 0.5);
     this.model = model;
@@ -228,7 +233,12 @@ export class Live2DDriver {
   /** 触发模型内置动作组（如 TapBody / Idle），用于丰富肢体变化。 */
   playMotionGroup(group: string): void {
     if (!this.model) return;
-    void this.model.motion(group).catch(() => undefined);
+    if (this.capabilities && !this.capabilities.motionGroups.includes(group)) {
+      return;
+    }
+    void this.model.motion(group).catch((err) => {
+      console.warn(`[mochi] Live2D 动作组播放失败：${group}`, err);
+    });
   }
 
   resize(width: number, height: number): void {
@@ -265,33 +275,41 @@ export class Live2DDriver {
       return null;
     }
 
+    const scaleX = this.app.screen.width / rect.width;
+    const scaleY = this.app.screen.height / rect.height;
+    const stageX = localX * scaleX;
+    const stageY = localY * scaleY;
+
     // 优先使用模型的真实几何包围盒并收缩左右透明羽化边缘
     const bounds = this.model.getBounds();
     const padX = bounds.width * 0.18;
     const left = bounds.x + padX;
     const right = bounds.x + bounds.width - padX;
     const top = Math.max(0, bounds.y + bounds.height * 0.03);
-    const bottom = Math.min(rect.height, bounds.y + bounds.height);
-    if (localX < left || localX > right || localY < top || localY > bottom) {
+    const bottom = Math.min(this.app.screen.height, bounds.y + bounds.height);
+    if (stageX < left || stageX > right || stageY < top || stageY > bottom) {
       return null;
     }
 
     // 先尝试模型原生 HitArea 命中，再结合可见轮廓比例做头/脸/身归类
     let hitAreas: string[] = [];
     try {
-      hitAreas = this.model.hitTest(localX, localY) ?? [];
+      hitAreas = this.model.hitTest(stageX, stageY) ?? [];
     } catch {
       hitAreas = [];
     }
-    const visibleH = Math.max(1, Math.min(rect.height, bottom) - top);
-    const relY = (localY - top) / visibleH;
+    const visibleH = Math.max(1, Math.min(this.app.screen.height, bottom) - top);
+    const relY = (stageY - top) / visibleH;
     return classifyLive2DHitZone(hitAreas, relY, this.hybridMode);
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.detachBeforeModelUpdate?.();
+    this.detachBeforeModelUpdate = null;
     if (this.model) {
+      this.app.stage.removeChild(this.model as unknown as PIXI.DisplayObject);
       this.model.destroy({ texture: true, baseTexture: true });
       this.model = null;
     }

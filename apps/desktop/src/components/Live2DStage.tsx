@@ -354,150 +354,160 @@ export function Live2DStage({
     }
 
     let lastCursor = getCursor();
+    let decisionInFlight = false;
     const timer = window.setInterval(async () => {
-      if (!alive) return;
-      const nowWall = Date.now();
-      const wallGapMs = nowWall - lastWallTickMs;
-      const prevWallTick = lastWallTickMs;
-      lastWallTickMs = nowWall;
+      if (!alive || decisionInFlight) return;
+      decisionInFlight = true;
+      try {
+        const nowWall = Date.now();
+        const wallGapMs = nowWall - lastWallTickMs;
+        const prevWallTick = lastWallTickMs;
+        lastWallTickMs = nowWall;
 
-      // 跨平台休眠兜底：墙钟跃迁 ≥ 5 分钟说明电脑合盖/暂停过（即使未收到 OS 事件）
-      if (wallGapMs >= WALL_CLOCK_SLEEP_JUMP_MS) {
-        const departed = lastSleepAtMs ?? prevWallTick;
-        lastSleepAtMs = null;
-        maxIdleSeenMs = 0;
-        const evt = await rt.onSystemWake(departed, nowWall, "system_wake").catch(() => null);
-        handleReunion(evt);
-      }
-
-      const perms = rt.currentState.permissions;
-      let idleMs: number | null = null;
-      let externalAudioPlaying: boolean | null = null;
-      let windowCategory: string | null = null;
-      let inputRateApm: number | null = null;
-      let sampleProtected = false;
-      const focusState = focusGuard.getState();
-      if (isTauri() && !document.hidden && !focusState.protected) {
-        if (perms.systemIdle) {
-          idleMs = await invoke<number | null>("system_idle_ms").catch(() => null);
+        // 跨平台休眠兜底：墙钟跃迁 ≥ 5 分钟说明电脑合盖/暂停过（即使未收到 OS 事件）
+        if (wallGapMs >= WALL_CLOCK_SLEEP_JUMP_MS) {
+          const departed = lastSleepAtMs ?? prevWallTick;
+          lastSleepAtMs = null;
+          maxIdleSeenMs = 0;
+          const evt = await rt.onSystemWake(departed, nowWall, "system_wake").catch(() => null);
+          handleReunion(evt);
         }
-        if (perms.windowCategory || perms.inputRate || perms.audioPlayback) {
-          const sample = await invoke<{
-            windowCategory: string | null;
-            inputRateApm: number | null;
-            audioPlaying: boolean | null;
-            protected?: boolean;
-          }>("sample_perception", {
-            query: {
-              windowCategory: perms.windowCategory,
-              inputRate: perms.inputRate,
-              audioPlayback: perms.audioPlayback,
-            },
-          }).catch(() => null);
+
+        const perms = rt.currentState.permissions;
+        let idleMs: number | null = null;
+        let externalAudioPlaying: boolean | null = null;
+        let windowCategory: string | null = null;
+        let inputRateApm: number | null = null;
+        let sampleProtected = false;
+        const focusState = focusGuard.getState();
+        if (isTauri() && !document.hidden && !focusState.protected) {
+          const needPerception = perms.windowCategory || perms.inputRate || perms.audioPlayback;
+          const needScreen = nowWall - lastScreenPollAtMs >= 10_000;
+          if (needScreen) lastScreenPollAtMs = nowWall;
+
+          const [sampledIdle, sample, screenSample] = await Promise.all([
+            perms.systemIdle
+              ? invoke<number | null>("system_idle_ms").catch(() => null)
+              : Promise.resolve(null),
+            needPerception
+              ? invoke<{
+                  windowCategory: string | null;
+                  inputRateApm: number | null;
+                  audioPlaying: boolean | null;
+                  protected?: boolean;
+                }>("sample_perception", {
+                  query: {
+                    windowCategory: perms.windowCategory,
+                    inputRate: perms.inputRate,
+                    audioPlayback: perms.audioPlayback,
+                  },
+                }).catch(() => null)
+              : Promise.resolve(null),
+            needScreen
+              ? invoke<ScreenStatusSample>("sample_screen_status").catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          idleMs = sampledIdle;
           windowCategory = sample?.windowCategory ?? null;
           inputRateApm = sample?.inputRateApm ?? null;
           externalAudioPlaying = sample?.audioPlaying ?? null;
           sampleProtected = sample?.protected === true;
-        }
-        if (nowWall - lastScreenPollAtMs >= 10_000) {
-          lastScreenPollAtMs = nowWall;
-          const screenSample = await invoke<ScreenStatusSample>("sample_screen_status").catch(
-            () => null,
-          );
           if (screenSample) cachedScreenAsleep = screenSample.screenAsleep;
-        }
-      } else {
-        // 窗口隐藏或密码保护期间跳过采样时清空缓存，避免沿用陈旧息屏状态
-        cachedScreenAsleep = null;
-      }
-      if (!alive) return;
-
-      // 离开桌面 ≥ 15 分钟后再回到键鼠前，也视作短暂分开后再见面
-      if (idleMs !== null) {
-        if (idleMs >= 10_000) {
-          maxIdleSeenMs = Math.max(maxIdleSeenMs, idleMs);
-        } else if (maxIdleSeenMs >= AWAY_IDLE_MIN_MS) {
-          const departed = nowWall - maxIdleSeenMs;
-          maxIdleSeenMs = 0;
-          const evt = await rt
-            .onSystemWake(departed, nowWall, "return_from_away")
-            .catch(() => null);
-          handleReunion(evt);
         } else {
-          maxIdleSeenMs = 0;
+          // 窗口隐藏或密码保护期间跳过采样时清空缓存，避免沿用陈旧息屏状态
+          cachedScreenAsleep = null;
         }
-      }
+        if (!alive) return;
 
-      const latestFocus = focusGuard.getState();
-      const focusedNow = latestFocus.active;
-      const workTelemetryAllowed =
-        companionPrefs.workCareEnabled || companionPrefs.lateNightCareEnabled;
-      const workRes = workTracker.step({
-        nowMs: nowWall,
-        localHour: new Date(nowWall).getHours(),
-        systemIdleMs: idleMs,
-        inputRateApm,
-        windowCategory,
-        screenAsleep: cachedScreenAsleep,
-        focusGuarded: focusedNow || latestFocus.protected || sampleProtected,
-        prefs: {
-          workCareEnabled: companionPrefs.workCareEnabled,
-          lateNightCareEnabled: companionPrefs.lateNightCareEnabled,
-        },
-      });
-      // 用户关闭全部工作关怀开关时，不向服务端/LLM 上报工作强度遥测摘要
-      rt.setUserWorkSummary(workTelemetryAllowed ? workRes.snapshot.summary : null);
-      if (workRes.careEvent) {
-        publishPendingWorkCare(workRes.careEvent);
-      }
+        // 离开桌面 ≥ 15 分钟后再回到键鼠前，也视作短暂分开后再见面
+        if (idleMs !== null) {
+          if (idleMs >= 10_000) {
+            maxIdleSeenMs = Math.max(maxIdleSeenMs, idleMs);
+          } else if (maxIdleSeenMs >= AWAY_IDLE_MIN_MS) {
+            const departed = nowWall - maxIdleSeenMs;
+            maxIdleSeenMs = 0;
+            const evt = await rt
+              .onSystemWake(departed, nowWall, "return_from_away")
+              .catch(() => null);
+            handleReunion(evt);
+          } else {
+            maxIdleSeenMs = 0;
+          }
+        }
 
-      const cur = getCursor();
-      const cursorNovelty =
-        perms.cursorMotion &&
-        cur.fresh &&
-        lastCursor.fresh &&
-        Math.hypot(cur.x - lastCursor.x, cur.y - lastCursor.y) > 90;
-      lastCursor = cur;
+        const latestFocus = focusGuard.getState();
+        const focusedNow = latestFocus.active;
+        const workTelemetryAllowed =
+          companionPrefs.workCareEnabled || companionPrefs.lateNightCareEnabled;
+        const workRes = workTracker.step({
+          nowMs: nowWall,
+          localHour: new Date(nowWall).getHours(),
+          systemIdleMs: idleMs,
+          inputRateApm,
+          windowCategory,
+          screenAsleep: cachedScreenAsleep,
+          focusGuarded: focusedNow || latestFocus.protected || sampleProtected,
+          prefs: {
+            workCareEnabled: companionPrefs.workCareEnabled,
+            lateNightCareEnabled: companionPrefs.lateNightCareEnabled,
+          },
+        });
+        // 用户关闭全部工作关怀开关时，不向服务端/LLM 上报工作强度遥测摘要
+        rt.setUserWorkSummary(workTelemetryAllowed ? workRes.snapshot.summary : null);
+        if (workRes.careEvent) {
+          publishPendingWorkCare(workRes.careEvent);
+        }
 
-      const snap = rt.stepDecision({
-        focused: focusedNow,
-        idleMs,
-        cursorNovelty,
-        externalAudioPlaying,
-      });
-      setStatusBadge({ activity: snap.activityWord, mood: snap.emotion.moodWord });
-      publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
-      setAtmosphere(
-        computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
-      );
-      // 专注模式自动低调收拢：未打开聊天且非说话/语音播报期时自动退出特写钉选，轻柔退居角落
-      const chatActive = interactionOpenRef.current;
-      const talkingNow = speechActiveRef.current;
-      if (focusedNow && !chatActive && !talkingNow) {
-        setPinnedCompanion(false);
-        setFocusQuiet(true);
-      } else {
-        setFocusQuiet(false);
-      }
+        const cur = getCursor();
+        const cursorNovelty =
+          perms.cursorMotion &&
+          cur.fresh &&
+          lastCursor.fresh &&
+          Math.hypot(cur.x - lastCursor.x, cur.y - lastCursor.y) > 90;
+        lastCursor = cur;
 
-      if (import.meta.env.DEV) {
-        (window as unknown as Record<string, unknown>).__mochiLifeform = {
-          renderer: "live2d",
-          skin: skinLabelRef.current ?? modelUrlRef.current,
-          capabilities: driverRef.current?.modelCapabilities ?? null,
-          hybridMode: hybridModeRef.current,
-          focusQuiet: focusedNow && !chatActive,
+        const snap = rt.stepDecision({
+          focused: focusedNow,
+          idleMs,
+          cursorNovelty,
           externalAudioPlaying,
-          behavior: snap.behavior,
-          activity: snap.activityWord,
-          mood: snap.emotion.moodWord,
-          refusing: snap.refusing,
-          project: snap.projectSummary,
-          relation: snap.relationTier,
-          needs: rt.currentState.needs,
-          offlineSummary: snap.offlineSummary,
-          work: workRes.snapshot,
-        };
+        });
+        setStatusBadge({ activity: snap.activityWord, mood: snap.emotion.moodWord });
+        publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
+        setAtmosphere(
+          computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
+        );
+        // 专注模式自动低调收拢：未打开聊天且非说话/语音播报期时自动退出特写钉选，轻柔退居角落
+        const chatActive = interactionOpenRef.current;
+        const talkingNow = speechActiveRef.current;
+        if (focusedNow && !chatActive && !talkingNow) {
+          setPinnedCompanion(false);
+          setFocusQuiet(true);
+        } else {
+          setFocusQuiet(false);
+        }
+
+        if (import.meta.env.DEV) {
+          (window as unknown as Record<string, unknown>).__mochiLifeform = {
+            renderer: "live2d",
+            skin: skinLabelRef.current ?? modelUrlRef.current,
+            capabilities: driverRef.current?.modelCapabilities ?? null,
+            hybridMode: hybridModeRef.current,
+            focusQuiet: focusedNow && !chatActive,
+            externalAudioPlaying,
+            behavior: snap.behavior,
+            activity: snap.activityWord,
+            mood: snap.emotion.moodWord,
+            refusing: snap.refusing,
+            project: snap.projectSummary,
+            relation: snap.relationTier,
+            needs: rt.currentState.needs,
+            offlineSummary: snap.offlineSummary,
+            work: workRes.snapshot,
+          };
+        }
+      } finally {
+        decisionInFlight = false;
       }
     }, 1000);
 
@@ -647,7 +657,9 @@ export function Live2DStage({
       if (!driver || !rt) return;
 
       const mode = hybridModeRef.current;
-      const targetFps = powerSaveRef.current ? 20 : mode === "companion" ? 60 : 30;
+      let targetFps = 30;
+      if (mode === "companion") targetFps = 60;
+      if (powerSaveRef.current) targetFps = 20;
       const minIntervalMs = 1000 / targetFps;
       if (nowMs - lastRenderAt < minIntervalMs - 1) return;
       const dtMs = Math.min(100, Math.max(1, nowMs - lastNow));
@@ -711,9 +723,9 @@ export function Live2DStage({
       if (pendingLocalCueRef.current) {
         const localCue = pendingLocalCueRef.current;
         pendingLocalCueRef.current = null;
-        cuePlayer.trigger(localCue);
+        const accepted = cuePlayer.trigger(localCue);
         const hasTapBody = driver.modelCapabilities?.motionGroups.includes("TapBody") ?? false;
-        if (hasTapBody && MOTION_GROUP_CUES.has(localCue)) {
+        if (accepted && hasTapBody && MOTION_GROUP_CUES.has(localCue)) {
           driver.playMotionGroup("TapBody");
         }
       }
@@ -729,8 +741,8 @@ export function Live2DStage({
           if (nowEpochMs - item.ts > item.cue.ttlMs) continue;
           const bodyActionId = item.cue.channels.body?.actionId;
           if (bodyActionId) {
-            cuePlayer.trigger(bodyActionId);
-            if (hasTapBody && MOTION_GROUP_CUES.has(bodyActionId)) {
+            const accepted = cuePlayer.trigger(bodyActionId);
+            if (accepted && hasTapBody && MOTION_GROUP_CUES.has(bodyActionId)) {
               driver.playMotionGroup("TapBody");
             }
           }
@@ -773,6 +785,7 @@ export function Live2DStage({
 
   // 7. 鼠标点击 / 摸头 / 戳脸 / 拖拽窗体交互
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const didDragRef = useRef(false);
   const pokeTimesRef = useRef<number[]>([]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -780,6 +793,7 @@ export function Live2DStage({
     if ((e.target as HTMLElement).closest(".live2d-mode-pill")) return;
     const hit = driverRef.current?.hitTestAt(e.clientX, e.clientY);
     if (!hit && hybridMode !== "companion") return;
+    didDragRef.current = false;
     dragOriginRef.current = { x: e.clientX, y: e.clientY };
   };
 
@@ -787,6 +801,7 @@ export function Live2DStage({
     const origin = dragOriginRef.current;
     if (!origin) return;
     if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) >= CLICK_DRAG_THRESHOLD) {
+      didDragRef.current = true;
       dragOriginRef.current = null;
       if (isTauri()) {
         void getCurrentWindow()
@@ -799,9 +814,19 @@ export function Live2DStage({
   const handleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest(".live2d-mode-pill")) return;
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      dragOriginRef.current = null;
+      return;
+    }
     dragOriginRef.current = null;
     const zone = driverRef.current?.hitTestAt(e.clientX, e.clientY);
-    if (!zone) return;
+    if (!zone) {
+      if (hybridMode === "companion") {
+        onActivate();
+      }
+      return;
+    }
 
     const now = Date.now();
     const rt = lifeformRef.current;

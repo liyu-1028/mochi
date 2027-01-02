@@ -65,6 +65,7 @@ export function probeLive2DCapabilities(
   },
 ): Live2DModelCapabilities {
   const paramMap: Partial<Record<keyof Live2DParamValues, string>> = {};
+  let firstError: unknown = null;
   for (const key of Object.keys(PARAM_CANDIDATES) as Array<keyof Live2DParamValues>) {
     for (const candidate of PARAM_CANDIDATES[key]) {
       try {
@@ -72,10 +73,13 @@ export function probeLive2DCapabilities(
           paramMap[key] = candidate;
           break;
         }
-      } catch {
-        // 忽略个别运行时查询异常
+      } catch (err) {
+        firstError ??= err;
       }
     }
+  }
+  if (Object.keys(paramMap).length === 0 && firstError !== null) {
+    console.warn("[mochi] Live2D 参数探测全部失败：", firstError);
   }
   return {
     paramMap,
@@ -106,7 +110,7 @@ export function classifyLive2DHitZone(
   if (lower.some((h) => h.includes("face") || h.includes("cheek") || h.includes("mouth"))) {
     return "Face";
   }
-  if (lower.some((h) => h.includes("hair")) && !lower.some((h) => h.includes("head"))) {
+  if (lower.some((h) => h.includes("hair"))) {
     return "Head";
   }
   if (lower.some((h) => h.includes("head"))) {
