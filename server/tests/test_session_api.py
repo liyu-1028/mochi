@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 import pytest
-from fakes import ScriptedChatModel, make_test_adapter
+from agno.models.response import ModelResponse
+from fakes import ScriptedAgnoModel
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessageChunk
 
-from mochi_server.agent import LLMAgentService
+from mochi_server.agent import AgnoAgentService
 from mochi_server.agent.echo_agent import EchoAgentService
-from mochi_server.agent.llm_agent import DEFAULT_SYSTEM_PROMPT, reply_length_requirement
+from mochi_server.agent.reply_capper import reply_length_requirement
 from mochi_server.agent.service import AgentContext
 from mochi_server.config import AppConfig, ModelConfig
 from mochi_server.events import PROTOCOL_VERSION
 from mochi_server.main import create_app
+from mochi_server.persona import DEFAULT_SYSTEM_PROMPT
 from mochi_server.store import SessionStore
 
 
 def _recording_agent(reply: str = "收到", *, store: SessionStore | None = None):
-    """固定回复假模型 + 录制收到的消息（M1-S4 图内核路径）。"""
-    model = ScriptedChatModel(calls=[[AIMessageChunk(content=reply)]])
-    return LLMAgentService(make_test_adapter(model), store=store), model
+    """固定回复假模型 + 录制收到的消息（Agno 内核路径）。"""
+    model = ScriptedAgnoModel(script=[[ModelResponse(content=reply)]])
+    return AgnoAgentService(model, store=store), model
 
 
 @pytest.mark.asyncio
@@ -33,12 +34,11 @@ async def test_multi_turn_assembles_history_before_current_user(tmp_path) -> Non
         ctx = AgentContext(run_id="r-1", session_id="s-1", text="你还记得我叫什么吗")
         async for _ in agent.run(ctx):
             pass
-        # 图内消息会由 langgraph 分配 id，按类型+内容断言
-        assert [(type(m).__name__, m.content) for m in model.received[0]] == [
-            ("SystemMessage", DEFAULT_SYSTEM_PROMPT + reply_length_requirement(200)),
-            ("HumanMessage", "我叫小明"),
-            ("AIMessage", "你好小明！"),
-            ("HumanMessage", "你还记得我叫什么吗"),
+        assert model.captured_messages[0] == [
+            ("system", DEFAULT_SYSTEM_PROMPT + reply_length_requirement(200)),
+            ("user", "我叫小明"),
+            ("assistant", "你好小明！"),
+            ("user", "你还记得我叫什么吗"),
         ]
     finally:
         await store.close()

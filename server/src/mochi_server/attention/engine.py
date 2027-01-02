@@ -2,7 +2,7 @@
 
 设计要点（调研报告 §4.1/§8.2/§8.6、计划 M-D）：
 - 两阶段决策：``classify`` 只产出结构化意图；``gate`` 按抑制清单全表裁决；
-- 信号只描述事实：引擎不知道「该说什么话」，speak/ask 的措辞交给 LangGraph
+- 信号只描述事实：引擎不知道「该说什么话」，speak/ask 的措辞交给 Agno 认知核心
   （proactive run），action_intent 由上层直接映射 character.cue；
 - 时间经注入 clock（epoch ms）获取，全部门控/冷却/过期可表格化测试；
 - 门控未通过 ≠ 丢弃：低优先级意图挂起 pending，用户发消息时取消（验收项）。

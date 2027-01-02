@@ -3,7 +3,7 @@
 意图（Intent）是注意力层的第一阶段产物，four kinds（调研报告 §4.1）：
 - ``silent``      ：观察到但不行动（仅更新引擎内部状态）；
 - ``action_intent``：只做动作（上层映射 character.cue，source=proactive）；
-- ``speak_intent`` ：主动说话（上层起 proactive run，LangGraph 措辞）；
+- ``speak_intent`` ：主动说话（上层起 proactive run，由认知核心措辞）；
 - ``ask_intent``   ：主动提问（同上 + 快速操作 + 无声过期 + 未回应衰减）。
 
 GateDecision 是第二阶段（门控）产物：allow 或 suppress(原因)。
@@ -47,7 +47,7 @@ class Intent:
     expires_at: int | None = None  # ask_intent 的无声过期时刻
     quick_replies: tuple[QuickReply, ...] = ()  # ask_intent 的快速操作
     priority: int = 1  # 0=低（可被用户活动取消）1=普通
-    trigger_prompt: str = ""  # 给 LangGraph 的触发上下文（proactive run 用，不落盘）
+    trigger_prompt: str = ""  # 给认知核心的触发上下文（proactive run 用，不落盘）
 
 
 @dataclass(slots=True)

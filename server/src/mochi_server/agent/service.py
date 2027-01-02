@@ -2,7 +2,7 @@
 
 参照同类项目（Open-LLM-VTuber）的工厂模式：LLM/引擎可替换，
 上层（RunManager、WebSocket 管线）只消费标准协议事件。
-S2 接入 LangGraph 时只需新增实现，不改管线。
+更换认知底座时只需新增实现，不改管线。
 """
 
 from __future__ import annotations

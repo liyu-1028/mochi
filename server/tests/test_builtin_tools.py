@@ -150,8 +150,8 @@ def test_register_builtin_rejects_duplicate() -> None:
         register_builtin_tools(registry)
 
 
-def test_langchain_tools_declares_all() -> None:
-    tools = _registry().langchain_tools()
+def test_agno_tools_declares_all() -> None:
+    tools = _registry().agno_tools()
     assert [t.name for t in tools] == ["get_current_time", "read_text_file"]
 
 

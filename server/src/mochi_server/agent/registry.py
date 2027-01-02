@@ -5,7 +5,7 @@
 
 解析规则：
 - ``trial`` → EchoAgentService（试用模式，功能清单 1.5）
-- 其他 profile → ModelRuntime 解析连接、厂商目录与协议，再装配 LLMAgentService
+- 其他 profile → ModelRuntime 解析连接、厂商目录与协议，再装配 AgnoAgentService
 - default_profile 引用缺失 → 回退试用模式（可用性优先）
 """
 
@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-
-from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from ..agno_store import LazyAgnoDb
 from ..config import (
@@ -52,7 +50,6 @@ class AgentFactory:
         key_store: KeyStore | None = None,
         store: SessionStore | None = None,
         *,
-        checkpointer: BaseCheckpointSaver | None = None,
         agno_db: LazyAgnoDb | None = None,
         memory_service: AgnoMemoryService | None = None,
         config_path: Path | None = None,
@@ -62,7 +59,7 @@ class AgentFactory:
         self._config = config
         self._key_store = key_store or KeyStore()
         self._model_runtime = ModelRuntime(config, self._key_store)
-        self._store = store  # 会话持久化（M1-S1）；None 时 Agent 保持单轮行为
+        self._store = store  # 会话持久化；None 时 Agent 保持单轮行为
         self._agno_db = agno_db
         self._memory: AgnoMemoryService | None = (
             memory_service
@@ -73,12 +70,10 @@ class AgentFactory:
                 else None
             )
         )
-        # 工具注册表（M1-S4，6.5）：进程级共享；任务 9 挂内置工具
+        # 工具注册表：进程级共享，挂内置工具
         self._tools = ToolRegistry()
         register_builtin_tools(self._tools)
-        # checkpoint（ADR-0008 D4）：任务 7 确认暂停/崩溃恢复；None → 图不带
-        self._checkpointer = checkpointer
-        # 白名单持久化目标（M1-S4，6.5）：None → 仅内存态（测试注入路径）
+        # 白名单持久化目标：None → 仅内存态（测试注入路径）
         self._config_path = config_path
         # 皮肤注册表（G2）：提示词能力注入的清单来源；None → 静态全词表（零回归）
         self._skin_registry = skin_registry

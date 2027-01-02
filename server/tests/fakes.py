@@ -1,96 +1,104 @@
-"""测试假模型与共用构造器（M1-S4 图内核）。
-
-ScriptedChatModel：按「每次调用一个剧本」驱动 ReAct 图/事件桥——
-每次 _astream/_generate 消耗下一个剧本（AIMessageChunk 序列或 Exception），
-并录制收到的消息（received[0] 为首轮输入，received[1] 含 ToolMessage
-回灌，适配回环断言）。bind_tools 返回自身并记录工具名（声明轨不真实
-生效——是否调用工具由剧本直接给出）。
-
-与 test_langchain_adapter.ScriptedModel 的分工：那个是单剧本重放（适配器
-层单轮），本件是多回合剧本（图回环）。
-"""
+"""Agno 测试假模型与共用构造器（供全套单元测试共享）。"""
 
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 import openai
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from pydantic import Field
-
-from mochi_server.agent.adapters.langchain import LangChainAdapter
-from mochi_server.config import ResolvedModelTarget
-from mochi_server.secrets import KeyStore
+from agno.models.base import Model
+from agno.models.response import ModelResponse
 
 
-class ScriptedChatModel(BaseChatModel):
-    calls: list[list[Any]] = Field(default_factory=list)
-    received: list[list[Any]] = Field(default_factory=list)
-    bound_tool_names: list[str] = Field(default_factory=list)
+def tool_call_chunk(name: str, args: dict[str, Any], call_id: str = "tc-1") -> ModelResponse:
+    """构造单次工具调用的 ModelResponse。"""
+    return ModelResponse(
+        tool_calls=[
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+            }
+        ]
+    )
 
-    @property
-    def _llm_type(self) -> str:
-        return "scripted"
 
-    def bind_tools(self, tools, **kwargs):
-        self.bound_tool_names = [t.name for t in tools]
-        return self
+def batch_tool_call_chunk(calls: list[tuple[str, dict[str, Any], str]]) -> ModelResponse:
+    """构造批量并行工具调用的 ModelResponse。"""
+    return ModelResponse(
+        tool_calls=[
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+            }
+            for name, args, call_id in calls
+        ]
+    )
 
-    def _current_script(self) -> list[Any]:
-        if self.call_index >= len(self.calls):
-            raise AssertionError(f"剧本耗尽：第 {self.call_index + 1} 次模型调用无剧本")
-        return self.calls[self.call_index]
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        self.received.append(list(messages))
-        script = self._current_script()
-        self.call_index += 1
-        for item in script:
-            if isinstance(item, Exception):
-                raise item
-        texts = "".join(
-            c.content
-            for c in script
-            if isinstance(c, AIMessageChunk) and isinstance(c.content, str)
-        )
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=texts))])
+@dataclass
+class ScriptedAgnoModel(Model):
+    """按「每次调用一个剧本」回放 ModelResponse 流，并录制收到的 messages 与 tools。"""
 
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        self.received.append(list(messages))
-        script = self._current_script()
-        self.call_index += 1
-        for item in script:
-            if isinstance(item, Exception):
-                raise item
-            yield ChatGenerationChunk(message=item)
-
-    # pydantic 可变计数器（未声明为字段，运行时 setattr）
+    id: str = "fake-agno"
+    name: str = "fake"
+    provider: str = "fake"
+    script: list[list[ModelResponse] | Exception] = field(default_factory=list)
+    aresponse_replies: list[str] = field(default_factory=list)
+    received: list[list[Any]] = field(default_factory=list)
+    captured_messages: list[list[tuple[str, str]]] = field(default_factory=list)
+    captured_tools: list[Any] = field(default_factory=list)
     call_index: int = 0
 
+    def invoke(self, *args: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError
 
-def make_test_adapter(model: BaseChatModel, *, kind: str = "openai_compatible") -> LangChainAdapter:
-    """注入假模型的 LangChainAdapter（key 无关——model 已注入）。"""
-    protocol = {
-        "openai_responses": "openai_responses",
-        "anthropic": "anthropic_messages",
-    }.get(kind, "openai_chat")
-    preset_id = kind if kind in {"ollama", "anthropic"} else "custom"
-    target = ResolvedModelTarget(
-        connection_id="test",
-        preset_id=preset_id,
-        display_name="测试",
-        base_url="https://api.example.com/v1",
-        protocol=protocol,  # type: ignore[arg-type]
-        model="test-model",
-    )
-    return LangChainAdapter("test", target, KeyStore(), model=model)
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    def invoke_stream(self, *args: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    def _parse_provider_response(self, response: Any, **kwargs: Any) -> Any:
+        return response
+
+    def _parse_provider_response_delta(self, response: Any) -> Any:
+        return response
+
+    async def aresponse(self, *, messages: list[Any], **kwargs: Any) -> ModelResponse:
+        self.received.append(list(messages))
+        text = self.aresponse_replies.pop(0) if self.aresponse_replies else "neutral"
+        return ModelResponse(content=text)
+
+    async def ainvoke_stream(
+        self,
+        messages: list[Any],
+        assistant_message: Any,
+        response_format: Any = None,
+        tools: Any = None,
+        tool_choice: Any = None,
+        run_response: Any = None,
+        compress_tool_results: bool = False,
+    ) -> AsyncIterator[ModelResponse]:
+        self.received.append(list(messages))
+        self.captured_messages.append([(m.role, str(m.content or "")) for m in messages])
+        self.captured_tools.append(tools)
+        if self.call_index >= len(self.script):
+            raise AssertionError(f"剧本耗尽：第 {self.call_index + 1} 次模型调用无剧本")
+        step = self.script[self.call_index]
+        self.call_index += 1
+        if isinstance(step, Exception):
+            raise step
+        for chunk in step:
+            yield chunk
 
 
 def sdk_error(cls: type[Exception], status: int, message: str) -> Exception:
-    """构造 openai 族 SDK 异常（供剧本抛出，验证图内核错误收敛）。"""
+    """构造 openai 族 SDK 异常（供错误翻译与回退测试使用）。"""
     body = {"error": {"message": message, "type": "invalid_request_error"}}
     request = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
     if cls is openai.APITimeoutError or cls is openai.APIConnectionError:

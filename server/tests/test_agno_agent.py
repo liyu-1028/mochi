@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 from agno.exceptions import ModelAuthenticationError
-from agno.models.base import Model
 from agno.models.response import ModelResponse
 from agno.tools.function import Function
+from fakes import ScriptedAgnoModel
 from pydantic import BaseModel, Field
 
 from mochi_server.agent import (
@@ -28,58 +26,6 @@ from mochi_server.agno_store import LazyAgnoDb
 from mochi_server.events import BodyStateSnapshot, Emotion, ErrorCode
 from mochi_server.memory.agno_memory import AgnoMemoryService
 from mochi_server.store import SessionStore
-
-
-@dataclass
-class ScriptedAgnoModel(Model):
-    """按回合剧本回放 ModelResponse 流的假 Agno 模型，并录制收到的 messages 与 tools。"""
-
-    id: str = "fake-agno"
-    name: str = "fake"
-    provider: str = "fake"
-    script: list[list[ModelResponse] | Exception] = field(default_factory=list)
-    aresponse_replies: list[str] = field(default_factory=list)
-    captured_messages: list[list[tuple[str, str]]] = field(default_factory=list)
-    captured_tools: list[Any] = field(default_factory=list)
-    _idx: int = 0
-
-    def invoke(self, *args: Any, **kwargs: Any) -> Any:
-        raise NotImplementedError
-
-    async def ainvoke(self, *args: Any, **kwargs: Any) -> Any:
-        raise NotImplementedError
-
-    def invoke_stream(self, *args: Any, **kwargs: Any) -> Any:
-        raise NotImplementedError
-
-    def _parse_provider_response(self, response: Any, **kwargs: Any) -> Any:
-        return response
-
-    def _parse_provider_response_delta(self, response: Any) -> Any:
-        return response
-
-    async def aresponse(self, *, messages: list[Any], **kwargs: Any) -> ModelResponse:
-        text = self.aresponse_replies.pop(0) if self.aresponse_replies else "neutral"
-        return ModelResponse(content=text)
-
-    async def ainvoke_stream(
-        self,
-        messages: list[Any],
-        assistant_message: Any,
-        response_format: Any = None,
-        tools: Any = None,
-        tool_choice: Any = None,
-        run_response: Any = None,
-        compress_tool_results: bool = False,
-    ) -> AsyncIterator[ModelResponse]:
-        self.captured_messages.append([(m.role, str(m.content or "")) for m in messages])
-        self.captured_tools.append(tools)
-        step = self.script[self._idx]
-        self._idx += 1
-        if isinstance(step, Exception):
-            raise step
-        for chunk in step:
-            yield chunk
 
 
 class _EchoArgs(BaseModel):

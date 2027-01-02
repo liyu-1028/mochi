@@ -1,4 +1,4 @@
-"""模型运行时：把 connection + profile + 厂商目录解析成可调用目标。
+"""模型运行时：把 connection + profile + 厂商目录解析成 Agno Model 调用目标。
 
 调用者只选择 profile；端点默认值、协议和凭据归属均在本模块内收敛。
 """
@@ -13,8 +13,6 @@ from .secrets import KeyStore
 
 if TYPE_CHECKING:
     from agno.models.base import Model
-
-    from .agent.adapters.langchain import LangChainAdapter
 
 
 class ModelRuntime:
@@ -58,12 +56,6 @@ class ModelRuntime:
             target.connection_id, target, self._key_store, temperature=temperature
         )
         return model, target
-
-    def adapter_for(self, profile_id: str) -> LangChainAdapter:
-        from .agent.adapters.langchain import LangChainAdapter
-
-        target = self.resolve(profile_id)
-        return LangChainAdapter(target.connection_id, target, self._key_store)
 
     async def probe(
         self, target: ResolvedModelTarget, *, api_key: str | None = None

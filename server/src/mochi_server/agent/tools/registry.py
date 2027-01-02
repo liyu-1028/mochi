@@ -1,14 +1,10 @@
-"""工具注册表（M1-S4，ADR-0008 D5）：功能清单 6.5 工具调用框架的地基。
+"""工具注册表：声明轨（Agno Function）与执行轨（ToolRegistry.execute）双轨收口。
 
 双轨原则：
-- **声明轨**：``langchain_tools()`` 产出 StructuredTool 列表，仅供
-  ``bind_tools`` 向模型声明（任务 5 图内核消费）；
-- **执行轨**：``execute(name, args)`` 是唯一执行入口——参数校验、异常
-  收敛、日志均在此收口；任务 7 的危险确认（6.5）在调用 ``spec.executor``
-  前插入。LC 工具的 coroutine 只是转调 execute，不存在第二条执行路径。
-
-danger 分级（6.5）：safe 直接执行；dangerous（写删文件、外发类）须经
-用户确认 +「总是允许」白名单——确认机制属任务 7，本模块只携带分级。
+- **声明轨**：``agno_tools(policy)`` 产出 Agno ``Function`` 列表（按 ``ToolPolicy`` 动态标记
+  ``requires_confirmation``），向模型声明工具签名；
+- **执行轨**：``execute(name, args)`` 是唯一执行入口——Pydantic 参数校验、异常收敛、
+  日志均在此收口，不存在第二条执行路径。
 """
 
 from __future__ import annotations
@@ -16,29 +12,29 @@ from __future__ import annotations
 import inspect
 import logging
 import re
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
 from agno.tools.function import Function
-from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, ValidationError
 
 from .policy import ToolPolicy
 
 logger = logging.getLogger(__name__)
 
-#: 模型侧工具标识符：小写开头，小写数字下划线，≤64（fs.list_dir 形态）
+#: 模型侧工具标识符：小写开头，小写数字下划线，≤64
 _NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _DESCRIPTION_MAX = 1024
 
 
 class DangerLevel(StrEnum):
-    """危险分级：决定执行前是否需要用户确认（任务 7 消费）。"""
+    """危险分级：决定执行前是否需要用户确认。"""
 
     SAFE = "safe"  # 只读/无副作用
-    DANGEROUS = "dangerous"  # 写删/外发，须确认（6.5）
+    DANGEROUS = "dangerous"  # 写删/外发/隐私读取，须确认
 
 
 class ToolRegistryError(ValueError):
@@ -58,7 +54,7 @@ class ToolSpec:
 
 @dataclass(frozen=True)
 class ToolExecution:
-    """execute 的统一结果：成功输出或可读失败原因（6.7 文案要求）。"""
+    """execute 的统一结果：成功输出或可读失败原因。"""
 
     ok: bool
     output: str
@@ -66,7 +62,7 @@ class ToolExecution:
 
 
 class ToolRegistry:
-    """工具注册与执行收口。生命周期：sidecar 进程级实例，任务 9 挂内置工具。"""
+    """工具注册与执行收口。生命周期：sidecar 进程级实例。"""
 
     def __init__(self) -> None:
         self._specs: dict[str, ToolSpec] = {}
@@ -95,20 +91,20 @@ class ToolRegistry:
     def list_specs(self) -> list[ToolSpec]:
         return list(self._specs.values())
 
-    # -- 声明轨（Agno Function / MCP 扩展位） -------------------------------
+    # -- 声明轨（Agno Function） --------------------------------------------
 
     def agno_tools(
         self,
         policy: ToolPolicy | None = None,
         *,
-        result_sink: list[ToolExecution] | None = None,
+        result_sink: dict[str, deque[ToolExecution]] | None = None,
     ) -> list[Function]:
         """导出 Agno ``Function`` 列表，统一经 ``execute()`` 收口执行与参数校验。
 
         - ``requires_confirmation`` 结合 ``DangerLevel`` 与 ``ToolPolicy`` 白名单动态计算
           （``policy is None`` 时沿用原语义：不弹窗确认，直接执行）；
-        - 传 ``result_sink`` 时记录每次 ``ToolExecution``，便于上层区分 ``success`` / ``error``
-          而不向 Agno 日志抛无意义栈追踪。
+        - 传 ``result_sink``（按工具名分桶队列）时记录每次 ``ToolExecution``，
+          便于上层精准区分 ``success`` / ``error``，且免疫批量调用中未知工具的错位。
         """
         functions: list[Function] = []
         for spec in self._specs.values():
@@ -130,46 +126,20 @@ class ToolRegistry:
         return functions
 
     def _declare_agno_entrypoint(
-        self, name: str, result_sink: list[ToolExecution] | None
+        self, name: str, result_sink: dict[str, deque[ToolExecution]] | None
     ) -> Callable[..., Awaitable[str]]:
         async def _run(**kwargs: Any) -> str:
             execution = await self.execute(name, kwargs)
             if result_sink is not None:
-                result_sink.append(execution)
+                result_sink.setdefault(name, deque()).append(execution)
             return execution.output
-
-        return _run
-
-    # -- 声明轨（旧 LangChain 过渡路径，A4 清理） ----------------------------
-
-    def langchain_tools(self) -> list[StructuredTool]:
-        """按需构建 LC 工具列表（不缓存；注册表低频变更，构建廉价）。
-
-        coroutine 转调 execute（kwargs→dict 适配：LC 以字段名展开传参，
-        实测 2026-08-18）；``func=None`` 意味着同步 invoke 不可用，仅异步
-        路径。声明轨不设 danger——分级只影响执行轨。
-        """
-        return [
-            StructuredTool(
-                name=spec.name,
-                description=spec.description,
-                args_schema=spec.args_schema,
-                func=None,
-                coroutine=self._declare_coroutine(spec.name),
-            )
-            for spec in self._specs.values()
-        ]
-
-    def _declare_coroutine(self, name: str) -> Callable[..., Awaitable[ToolExecution]]:
-        async def _run(**kwargs: Any) -> ToolExecution:
-            return await self.execute(name, kwargs)
 
         return _run
 
     # -- 执行轨（唯一执行入口） ----------------------------------------------
 
     async def execute(self, name: str, args: dict[str, Any]) -> ToolExecution:
-        """执行工具并收敛一切异常为 ToolExecution（不外抛，对齐 6.7）。"""
+        """执行工具并收敛一切异常为 ToolExecution（不外抛）。"""
         spec = self._specs.get(name)
         if spec is None:
             return ToolExecution(ok=False, output=f"未知工具：{name}", error_code="unknown_tool")

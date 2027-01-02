@@ -10,17 +10,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 import pytest
-from fakes import ScriptedChatModel, make_test_adapter
+from agno.db.in_memory import InMemoryDb
+from agno.models.response import ModelResponse
+from fakes import ScriptedAgnoModel, batch_tool_call_chunk, tool_call_chunk
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessageChunk, ToolMessage
-from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel, Field
 
-from mochi_server.agent import EchoAgentService, LLMAgentService, ToolRegistry, ToolSpec
+from mochi_server.agent import AgnoAgentService, EchoAgentService, ToolRegistry, ToolSpec
+from mochi_server.agent.reply_capper import DEFAULT_MAX_REPLY_CHARS
 from mochi_server.agent.service import AgentContext
 from mochi_server.events import PROTOCOL_VERSION
 from mochi_server.main import create_app
@@ -31,33 +31,12 @@ from mochi_server.store import SessionStore
 # ===========================================================================
 
 
-def _tool_chunk(name: str, args: dict[str, Any], call_id: str, index: int = 0) -> AIMessageChunk:
-    return AIMessageChunk(
-        content="",
-        tool_call_chunks=[
-            {
-                "name": name,
-                "args": json.dumps(args),
-                "id": call_id,
-                "index": index,
-                "type": "tool_call_chunk",
-            }
-        ],
-    )
+def _tool_chunk(name: str, args: dict[str, Any], call_id: str, index: int = 0) -> ModelResponse:
+    return tool_call_chunk(name, args, call_id)
 
 
-def _batch_tool_chunk(calls: list[tuple[str, dict[str, Any], str]]) -> AIMessageChunk:
-    tool_chunks = [
-        {
-            "name": name,
-            "args": json.dumps(args),
-            "id": call_id,
-            "index": i,
-            "type": "tool_call_chunk",
-        }
-        for i, (name, args, call_id) in enumerate(calls)
-    ]
-    return AIMessageChunk(content="", tool_call_chunks=tool_chunks)
+def _batch_tool_chunk(calls: list[tuple[str, dict[str, Any], str]]) -> ModelResponse:
+    return batch_tool_call_chunk(calls)
 
 
 # ===========================================================================
@@ -193,14 +172,12 @@ async def test_tool_deeply_nested_schema() -> None:
 # ===========================================================================
 
 
-def _make_agent(
-    calls: list[list[Any]], *, tool_registry: ToolRegistry | None = None, checkpointer=None
-):
-    model = ScriptedChatModel(calls=calls)
-    agent = LLMAgentService(
-        make_test_adapter(model),
+def _make_agent(calls: list[list[Any]], *, tool_registry: ToolRegistry | None = None, agno_db=None):
+    model = ScriptedAgnoModel(script=calls)
+    agent = AgnoAgentService(
+        model,
         tool_registry=tool_registry,
-        checkpointer=checkpointer,
+        agno_db=agno_db,
     )
     return agent, model
 
@@ -218,16 +195,11 @@ async def test_multi_round_react_loop() -> None:
         )
     )
 
-    # 3 轮工具调用 + 第 4 轮产出最终文本
     calls = [
-        # Round 1: 模型发起 Tool 1
         [_tool_chunk("step_tool", {"data": "step1"}, "tc-1")],
-        # Round 2: 收到 Tool 1 结果后，模型发起 Tool 2
         [_tool_chunk("step_tool", {"data": "step2_data"}, "tc-2")],
-        # Round 3: 收到 Tool 2 结果后，模型发起 Tool 3
         [_tool_chunk("step_tool", {"data": "step3_final"}, "tc-3")],
-        # Round 4: 收到 Tool 3 结果后，模型产出最终回复文本
-        [AIMessageChunk(content="全部三步工具执行完成！")],
+        [ModelResponse(content="全部三步工具执行完成！")],
     ]
 
     agent, model = _make_agent(calls, tool_registry=reg)
@@ -236,20 +208,17 @@ async def test_multi_round_react_loop() -> None:
     events = [(t, p) async for t, p in agent.run(ctx)]
     types = [t for t, _ in events]
 
-    # 验证模型调用了 4 次
     assert len(model.received) == 4
-    # 验证工具调用 start 和 end 各发射了 3 次
     assert types.count("tool.call.start") == 3
     assert types.count("tool.call.end") == 3
 
-    # 验证最终文本
     text_end = next(p for t, p in events if t == "text.end")
     assert text_end.full_text == "全部三步工具执行完成！"
 
 
 @pytest.mark.asyncio
 async def test_batch_parallel_tool_calls_10() -> None:
-    """极端场景：单条 AIMessage 返回 10 个并行 tool_calls，验证 tools 节点完整且按序桥接每个事件。"""
+    """极端场景：单轮返回 10 个并行 tool_calls，验证完整且按序桥接每个事件。"""
     reg = ToolRegistry()
     reg.register(
         ToolSpec(
@@ -264,7 +233,7 @@ async def test_batch_parallel_tool_calls_10() -> None:
 
     calls = [
         [_batch_tool_chunk(calls_10)],
-        [AIMessageChunk(content="10 个工具调用全部完成")],
+        [ModelResponse(content="10 个工具调用全部完成")],
     ]
 
     agent, model = _make_agent(calls, tool_registry=reg)
@@ -276,13 +245,13 @@ async def test_batch_parallel_tool_calls_10() -> None:
     assert types.count("tool.call.start") == 10
     assert types.count("tool.call.end") == 10
 
-    # 验证第 2 轮模型接收到了全部 10 个 ToolMessage
+    # 验证第 2 轮模型接收到了全部 10 个 tool role 消息
     second_input = model.received[1]
-    tool_messages = [m for m in second_input if isinstance(m, ToolMessage)]
+    tool_messages = [m for m in second_input if m.role == "tool"]
     assert len(tool_messages) == 10
-    for i, tm in enumerate(tool_messages):
-        assert tm.tool_call_id == f"tc-batch-{i}"
-        assert tm.content == f"processed_{len(f'batch_{i}')}_bytes"
+    by_id = {m.tool_call_id: m.content for m in tool_messages}
+    for i in range(10):
+        assert by_id[f"tc-batch-{i}"] == f"processed_{len(f'batch_{i}')}_bytes"
 
 
 @pytest.mark.asyncio
@@ -306,7 +275,7 @@ async def test_mixed_success_and_failure_tools() -> None:
 
     calls = [
         [_batch_tool_chunk(calls_mixed)],
-        [AIMessageChunk(content="已处理混合结果")],
+        [ModelResponse(content="已处理混合结果")],
     ]
 
     agent, _model = _make_agent(calls, tool_registry=reg)
@@ -314,26 +283,25 @@ async def test_mixed_success_and_failure_tools() -> None:
 
     events = [(t, p) async for t, p in agent.run(ctx)]
 
+    tool_starts = [p for t, p in events if t == "tool.call.start"]
     tool_ends = [p for t, p in events if t == "tool.call.end"]
-    assert len(tool_ends) == 3
+    # start / end 严格成对：已注册的两个工具均正常上报结果（有效工具 success、缺参 error）；
+    # 未知工具由 Agno 直接拦截回灌错误消息给模型，不发孤儿 start/end
+    assert len(tool_starts) == len(tool_ends) == 2
 
     status_map = {e.tool_call_id: e.status for e in tool_ends}
     assert status_map["tc-ok"] == "success"
-    assert status_map["tc-unknown"] == "error"
     assert status_map["tc-bad-args"] == "error"
+
+    text_end = next(p for t, p in events if t == "text.end")
+    assert text_end.full_text == "已处理混合结果"
 
 
 @pytest.mark.asyncio
 async def test_massive_fragmented_streaming_chunks() -> None:
-    """压力场景：1,000 个单字符 chunk 极速涌入，验证流式分拣吞吐与截断拼接一致性。
-
-    回复长度封顶（DEFAULT_MAX_REPLY_CHARS=200，2026-09-28）：超限文本增量不再放行，
-    以「…」收尾——delta 合计与 text.end.full_text 仍严格一致。
-    """
-    from mochi_server.agent.llm_agent import DEFAULT_MAX_REPLY_CHARS
-
+    """压力场景：1,000 个单字符 chunk 极速涌入，验证流式分拣吞吐与截断拼接一致性。"""
     text_content = "中" * 1000
-    chunks = [AIMessageChunk(content=ch) for ch in text_content]
+    chunks = [ModelResponse(content=ch) for ch in text_content]
 
     agent, _ = _make_agent([chunks])
     ctx = AgentContext(run_id="r-frag", session_id="s-frag", text="碎片流测试")
@@ -341,24 +309,22 @@ async def test_massive_fragmented_streaming_chunks() -> None:
     events = [(t, p) async for t, p in agent.run(ctx)]
 
     delta_events = [p for t, p in events if t == "text.delta"]
-    # 尾部句缓冲会合并最后几十字符防腰斩半句，因此帧数 ≤ 上限+1，但拼接总长严格等于上限+「…」
     assert 1 < len(delta_events) <= DEFAULT_MAX_REPLY_CHARS + 1
 
     text_end = next(p for t, p in events if t == "text.end")
     assert text_end.full_text == "中" * DEFAULT_MAX_REPLY_CHARS + "…"
-    # 拼接一致性：delta 合计 == full_text
     assert "".join(e.delta for e in delta_events) == text_end.full_text
 
 
 # ===========================================================================
-# 3. Checkpointer 与存储并发隔离极端测试
+# 3. 存储并发隔离极端测试
 # ===========================================================================
 
 
 @pytest.mark.asyncio
 async def test_checkpointer_concurrent_runs_isolation() -> None:
-    """并发隔离测试：同一 Checkpointer 实例并发服务 20 个不同的 thread_id，验证状态无串扰。"""
-    saver = InMemorySaver()
+    """并发隔离测试：同一 Agno Db 实例并发服务 20 个不同 run_id，验证状态无串扰。"""
+    db = InMemoryDb()
 
     async def _run_agent(run_idx: int):
         reg = ToolRegistry()
@@ -372,9 +338,9 @@ async def test_checkpointer_concurrent_runs_isolation() -> None:
         )
         calls = [
             [_tool_chunk("user_tool", {"data": f"user_{run_idx}"}, f"tc-{run_idx}")],
-            [AIMessageChunk(content=f"reply_for_user_{run_idx}")],
+            [ModelResponse(content=f"reply_for_user_{run_idx}")],
         ]
-        agent, _ = _make_agent(calls, tool_registry=reg, checkpointer=saver)
+        agent, _ = _make_agent(calls, tool_registry=reg, agno_db=db)
         ctx = AgentContext(
             run_id=f"run-{run_idx}", session_id=f"sess-{run_idx}", text=f"text_{run_idx}"
         )
@@ -397,23 +363,20 @@ async def test_session_store_massive_history_truncation(tmp_path) -> None:
     store = SessionStore(str(db_file))
 
     session_id = "sess-massive"
-    # 插入 100 轮历史消息 (200 条)
     for i in range(100):
         await store.append_message(session_id, "user", f"问题 {i}")
         await store.append_message(session_id, "assistant", f"回答 {i}")
 
-    # 使用真实 store 构建 LLMAgentService
-    calls = [[AIMessageChunk(content="历史已安全加载")]]
-    model = ScriptedChatModel(calls=calls)
-    agent = LLMAgentService(make_test_adapter(model), store=store)
+    calls = [[ModelResponse(content="历史已安全加载")]]
+    model = ScriptedAgnoModel(script=calls)
+    agent = AgnoAgentService(model, store=store)
 
     ctx = AgentContext(run_id="r-hist", session_id=session_id, text="最新问题")
     _events = [(t, p) async for t, p in agent.run(ctx)]
 
-    # 验证传给模型的历史消息：SystemMessage(1) + 最近 20 条消息 + 当前 HumanMessage(1) = 22 条
+    # system(1) + 最近 20 条历史 + 当前 user(1) = 22 条
     first_call_msgs = model.received[0]
     assert len(first_call_msgs) == 22
-    # 验证最老的那条加载的历史为问题 90（即截断了 0~89）
     assert first_call_msgs[1].content == "问题 90"
     await store.close()
 

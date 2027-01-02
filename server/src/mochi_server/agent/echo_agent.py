@@ -49,7 +49,7 @@ class EchoAgentService(AgentService):
     async def run(self, ctx: AgentContext) -> AsyncIterator[AgentEvent]:
         message_id = f"m-{uuid.uuid4().hex[:12]}"
         # proactive 回合（M-D）：ctx.text 是引擎触发指令，不是用户发言——
-        # 不引用、不落盘 user message（D4 记忆边界，与 LLMAgentService 同构）
+        # 不引用、不落盘 user message（D4 记忆边界，与 AgnoAgentService 同构）
         proactive = ctx.source == "proactive"
 
         # --- 思考阶段（驱动角色 thinking 动画）---
@@ -91,7 +91,7 @@ class EchoAgentService(AgentService):
                 ),
             )
 
-        # 落盘本轮（4.3，与 LLMAgentService 同构；存储故障不阻断回显）；
+        # 落盘本轮（4.3，与 AgnoAgentService 同构；存储故障不阻断回显）；
         # proactive 只落 assistant（D4：不伪造 user message）
         if self._store is not None:
             try:

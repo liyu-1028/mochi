@@ -100,33 +100,37 @@ def test_register_rejects_sync_executor() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 声明轨：langchain_tools 桥接
+# 声明轨：agno_tools 桥接
 # ---------------------------------------------------------------------------
 
 
-def test_langchain_tools_carries_declaration() -> None:
+def test_agno_tools_carries_declaration_and_confirmation_flag() -> None:
     registry = ToolRegistry()
     registry.register(_spec())
-    tools = registry.langchain_tools()
-    assert len(tools) == 1
-    assert tools[0].name == "echo_text"
-    assert tools[0].description == "回显文本的示例工具"
+    registry.register(_spec(name="danger_echo", danger=DangerLevel.DANGEROUS))
+    policy = ToolPolicy(load=list, save=lambda _: None)
+    tools = registry.agno_tools(policy)
+    assert len(tools) == 2
+    safe_t, danger_t = tools
+    assert safe_t.name == "echo_text"
+    assert safe_t.description == "回显文本的示例工具"
+    assert safe_t.requires_confirmation is False
+    assert danger_t.requires_confirmation is True
     # JSON schema 与 args_schema 字段一致（含字段级 description）
-    args = tools[0].args
-    assert args["text"]["type"] == "string"
-    assert args["text"]["description"] == "要回显的文本"
-    assert args["times"]["default"] == 1
+    props = safe_t.parameters["properties"]
+    assert props["text"]["type"] == "string"
+    assert props["text"]["description"] == "要回显的文本"
+    assert props["times"]["default"] == 1
 
 
 @pytest.mark.asyncio
-async def test_langchain_tool_ainvoke_routes_to_execute() -> None:
-    """LC coroutine 以 kwargs 展开传参（实测 2026-08-18）→ 桥接适配回 dict。"""
+async def test_agno_tool_entrypoint_routes_to_execute() -> None:
     registry = ToolRegistry()
     registry.register(_spec())
-    tool = registry.langchain_tools()[0]
-    result = await tool.ainvoke({"text": "嗨", "times": 2})
-    assert result.ok is True
-    assert result.output == "嗨嗨"
+    tool = registry.agno_tools()[0]
+    assert tool.entrypoint is not None
+    result = await tool.entrypoint(text="嗨", times=2)
+    assert result == "嗨嗨"
 
 
 # ---------------------------------------------------------------------------

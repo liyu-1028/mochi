@@ -1,7 +1,7 @@
 """具身状态提示词格式化与主动开口历史裁剪（与底层 Agent 框架解耦）。
 
 保留 Mochi 独有的双脑状态注入、主动对话折叠防复读雪球及工具提示片段，
-供旧版 LLMAgentService 与新版 AgnoAgentService 共同复用。
+供 AgnoAgentService 复用。
 """
 
 from __future__ import annotations

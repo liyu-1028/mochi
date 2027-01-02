@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -196,8 +197,8 @@ class AgnoAgentService(AgentService):
             )
         return skin
 
-    def _assemble_tools(self) -> tuple[list[Any], list[ToolExecution]]:
-        result_sink: list[ToolExecution] = []
+    def _assemble_tools(self) -> tuple[list[Any], dict[str, deque[ToolExecution]]]:
+        result_sink: dict[str, deque[ToolExecution]] = {}
         tools: list[Any] = []
         if self._tools is not None and self._tools.list_specs():
             tools.extend(self._tools.agno_tools(self._policy, result_sink=result_sink))
@@ -295,16 +296,11 @@ class AgnoAgentService(AgentService):
 
         emitted_starts: set[str] = set()
         emitted_ends: set[str] = set()
-        sink_cursor = 0
         stop_stream = False
 
-        def _next_execution() -> ToolExecution | None:
-            nonlocal sink_cursor
-            if sink_cursor < len(result_sink):
-                item = result_sink[sink_cursor]
-                sink_cursor += 1
-                return item
-            return None
+        def _pop_execution(tool_name: str) -> ToolExecution | None:
+            bucket = result_sink.get(tool_name)
+            return bucket.popleft() if bucket else None
 
         try:
             current_stream: AsyncIterator[Any] = agent.arun(
@@ -381,8 +377,9 @@ class AgnoAgentService(AgentService):
                             continue
                         if tc_id:
                             emitted_ends.add(tc_id)
-                        recorded = _next_execution()
                         agno_failed = bool(getattr(tool_exec, "tool_call_error", False))
+                        tool_name = str(getattr(tool_exec, "tool_name", "") or "")
+                        recorded = None if agno_failed else _pop_execution(tool_name)
                         failed = agno_failed or (recorded is not None and not recorded.ok)
                         output_text = (
                             recorded.output

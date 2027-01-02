@@ -6,7 +6,7 @@
    ask_intent）；
 2. ``gate(intent)``：打扰门控规则全表（§8.6 抑制清单）→ 放行或抑制（带原因）。
 
-只有通过门控的 speak/ask intent 才交给上层（RunManager → LangGraph）生成措辞；
+只有通过门控的 speak/ask intent 才交给上层（RunManager → Agno）生成措辞；
 action_intent 由上层直接映射 character.cue（不进 LLM）；silent 仅更新内部状态。
 
 时间一律经注入的 clock（epoch ms）获取——门控/冷却/过期全部可测。

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from mochi_server.agent.llm_agent import format_body_state_prompt
+from mochi_server.agent.prompt_builder import format_body_state_prompt
 from mochi_server.agent.run_manager import RunManager
 from mochi_server.agent.service import AgentContext, AgentService
 from mochi_server.events import BodyStateSnapshot, ChatSendData, StateChangeData

@@ -50,7 +50,7 @@ class ProactiveStart:
     """主动回合输入（M-D）：引擎意图 → proactive run（无用户输入）。
 
     text 为触发指令（引擎生成的现场上下文）：发给 LLM 但不落盘为 user
-    message（D4 记忆边界，见 LLMAgentService._persist_assistant_only）。
+    message（D4 记忆边界，见 AgnoAgentService._persist_assistant_only）。
     """
 
     run_id: str

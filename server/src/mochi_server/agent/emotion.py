@@ -48,11 +48,8 @@ def parse_emotion_label(raw: str) -> Emotion | None:
     return None
 
 
-async def classify_reply_emotion(model_or_adapter: Any, reply_text: str) -> Emotion | None:
-    """对 assistant 回复做一次情绪分类；任何失败返回 None（不外抛）。
-
-    支持 Agno Model（``aresponse``）及迁移过渡期的旧 ``ProviderAdapter``（``stream_chat``）。
-    """
+async def classify_reply_emotion(model: Any, reply_text: str) -> Emotion | None:
+    """对 assistant 回复做一次情绪分类；任何失败返回 None（不外抛）。"""
     text = reply_text.strip()
     if not text:
         return None
@@ -60,7 +57,8 @@ async def classify_reply_emotion(model_or_adapter: Any, reply_text: str) -> Emot
         text = text[:_MAX_INPUT_CHARS]
     try:
         raw = await asyncio.wait_for(
-            _collect_text(model_or_adapter, text), timeout=_CLASSIFY_TIMEOUT_S
+            complete_text(model, system_prompt=_CLASSIFIER_SYSTEM, user_text=text),
+            timeout=_CLASSIFY_TIMEOUT_S,
         )
         return parse_emotion_label(raw)
     except TimeoutError:
@@ -68,20 +66,3 @@ async def classify_reply_emotion(model_or_adapter: Any, reply_text: str) -> Emot
     except Exception:
         logger.exception("情绪分类失败，降级为 neutral")
         return None
-
-
-async def _collect_text(model_or_adapter: Any, text: str) -> str:
-    """单发分类调用，收集完整正文（思考流不参与）。"""
-    if hasattr(model_or_adapter, "aresponse"):
-        return await complete_text(
-            model_or_adapter, system_prompt=_CLASSIFIER_SYSTEM, user_text=text
-        )
-    messages = [
-        {"role": "system", "content": _CLASSIFIER_SYSTEM},
-        {"role": "user", "content": text},
-    ]
-    parts: list[str] = []
-    async for kind, delta in model_or_adapter.stream_chat(messages, run_id="emotion-classify"):
-        if kind == "text":
-            parts.append(delta)
-    return "".join(parts)

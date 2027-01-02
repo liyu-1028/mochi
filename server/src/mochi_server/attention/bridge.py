@@ -8,7 +8,7 @@
   ask 无声过期未回应记账（notify_ask_expired_unanswered）；
 - intent_response：later/dismiss/now 三分支（engine 内部状态 + trigger 落盘）；
 - D4 记忆边界：触发元数据单独落 triggers 表；proactive 回合不伪造 user
-  message（LLMAgentService._persist_assistant_only）。
+  message（AgnoAgentService._persist_assistant_only）。
 
 引擎关闭（``[agent].attention = "off"``）时本协调器不被创建——
 companion.signal 命令直接忽略，M-C 结束点行为零变更。

@@ -1,7 +1,7 @@
 [project]
 name = "mochi-server"
 version = "0.1.0"
-description = "Mochi Agent sidecar —— LangGraph 驱动的本地认知核心"
+description = "Mochi Agent sidecar —— Agno 驱动的本地认知核心"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
@@ -9,23 +9,16 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "pydantic>=2.8",
     "pydantic-settings[toml]>=2.4",
-    # M0-S2 模型接入层（选型理由见 docs/internal/adr/0002-model-integration.md）
-    "openai>=1.55,<2.0",     # AsyncOpenAI + base_url 覆盖，兼容 OpenAI 系与 Ollama /v1
-    "anthropic>=0.40",       # M1-S0 补齐（ADR-0002 D1）：独立适配，不与 OpenAI 系统一
-    "keyring>=25.0",         # API Key 存 OS 钥匙串（key_ref 规则，config-format.md §3）
+    # 模型接入层（Agno 底座复用官方 SDK：OpenAI 兼容 / Ollama /v1 与 Anthropic）
+    "openai>=1.55,<2.0",
+    "anthropic>=0.40",
+    "keyring>=25.0",         # API Key 存 OS 钥匙串
     "platformdirs>=4.2",     # 数据目录解析，与 Tauri app_data_dir 对齐
     "tomli-w>=1.0",          # TOML 写入（标准库 tomllib 只读）
-    # M1-S1 会话持久化（4.3/6.2）：异步 SQLite，轻量迁移不用 Alembic
+    # 会话持久化：异步 SQLite，轻量迁移不用 Alembic
     "aiosqlite>=0.20",
-    "python-multipart>=0.0.9",  # FastAPI UploadFile（M1-S1 皮肤导入）
-    # M1-S4 Agent 编排层（选型理由见 docs/internal/adr/0008-agent-orchestration.md）
-    "langgraph>=0.2",                    # ReAct 图编排 + interrupt() 人审（迁移过渡期保留，A4 卸载）
-    "langgraph-checkpoint-sqlite>=2.0",  # checkpoint 落现有 SQLite（A4 卸载）
-    "langchain-core>=0.3",               # 模型抽象（A4 卸载）
-    "langchain-anthropic>=0.3",
-    "langchain-openai>=0.3",
-    "langchain-ollama>=0.3",
-    # Agno 开源认知底座（方案 1 迁移：替换 LangGraph / 手写记忆与上下文）
+    "python-multipart>=0.0.9",  # FastAPI UploadFile（皮肤导入）
+    # Agno 开源认知底座（多模型流式 / MemoryManager 去重更新记忆 / HITL 工具确认 / MCP 扩展位）
     "agno>=3.3,<3.4",
     "sqlalchemy[asyncio]>=2.0,<3.0",
     "websockets>=13",

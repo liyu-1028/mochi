@@ -1,4 +1,4 @@
-"""CueStreamParser（M-C）单测 + LLMAgentService cue 路径集成测试。
+"""CueStreamParser（M-C）单测 + AgnoAgentService cue 路径集成测试。
 
 验收锚点（rollout plan M-C）：
 - 控制标记零泄漏：畸形/半畸形标记绝不进入可见文本（气泡/TTS/落盘）；
@@ -13,10 +13,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from fakes import ScriptedChatModel, make_test_adapter
-from langchain_core.messages import AIMessageChunk
+from agno.models.response import ModelResponse
+from fakes import ScriptedAgnoModel
 
-from mochi_server.agent import LLMAgentService
+from mochi_server.agent import AgnoAgentService
 from mochi_server.agent.cue_extractor import CueStreamParser, cue_prompt_section
 from mochi_server.agent.service import AgentContext
 from mochi_server.skin_manifest import SkinManifest
@@ -234,35 +234,33 @@ def test_consecutive_terminators_count_once() -> None:
 
 
 # ---------------------------------------------------------------------------
-# LLMAgentService cue 路径集成
+# AgnoAgentService cue 路径集成
 # ---------------------------------------------------------------------------
 
 
-def _plain_agent(calls: list[list[Any]]) -> LLMAgentService:
-    """cue 路径关闭（默认构造，与 test_llm_agent 同构）。"""
-    return LLMAgentService(make_test_adapter(ScriptedChatModel(calls=calls)))
+def _plain_agent(script: list[list[Any]]) -> AgnoAgentService:
+    """cue 路径关闭（默认构造）。"""
+    return AgnoAgentService(ScriptedAgnoModel(script=script))
 
 
 def _cue_agent(
-    calls: list[list[Any]],
+    script: list[list[Any]],
     skin_provider: Any | None = None,
-) -> tuple[LLMAgentService, ScriptedChatModel]:
-    model = ScriptedChatModel(calls=calls)
-    agent = LLMAgentService(
-        make_test_adapter(model),
+) -> tuple[AgnoAgentService, ScriptedAgnoModel]:
+    model = ScriptedAgnoModel(script=script)
+    agent = AgnoAgentService(
+        model,
         cue_enabled=True,
         skin_provider=skin_provider,
     )
     return agent, model
 
 
-def _system_text(model: ScriptedChatModel) -> str:
+def _system_text(model: ScriptedAgnoModel) -> str:
     """首轮收到的 system 消息全文（G2 提示词断言用）。"""
-    from langchain_core.messages import SystemMessage
-
-    for msg in model.received[0]:
-        if isinstance(msg, SystemMessage):
-            return str(msg.content)
+    for role, content in model.captured_messages[0]:
+        if role == "system":
+            return content
     return ""
 
 
@@ -273,7 +271,7 @@ def _ctx() -> AgentContext:
 @pytest.mark.asyncio
 async def test_pose_uses_same_reply_stream_without_extra_call() -> None:
     agent, model = _cue_agent(
-        [[AIMessageChunk(content="["), AIMessageChunk(content="[cue:pose:1300,5,0,10,0,0,35]]嗨")]]
+        [[ModelResponse(content="["), ModelResponse(content="[cue:pose:1300,5,0,10,0,0,35]]嗨")]]
     )
     events = [event async for event in agent.run(_ctx())]
     assert len(model.received) == 1
@@ -287,7 +285,7 @@ async def test_pose_uses_same_reply_stream_without_extra_call() -> None:
 async def test_run_emits_character_cue_and_clean_full_text() -> None:
     """集成：标记解析 → character.cue 事件；text.end 落盘文本为清洗后全文。"""
     agent, _model = _cue_agent(
-        [[AIMessageChunk(content="别担心。"), AIMessageChunk(content="[[cue:comfort]]我来帮你。")]]
+        [[ModelResponse(content="别担心。"), ModelResponse(content="[[cue:comfort]]我来帮你。")]]
     )
     events = [(t, p) async for t, p in agent.run(_ctx())]
 
@@ -311,7 +309,7 @@ async def test_run_emits_character_cue_and_clean_full_text() -> None:
 @pytest.mark.asyncio
 async def test_cue_run_skips_post_run_emotion() -> None:
     """互斥：发过 reply cue 的 run 不再暂存回复 → post_run_events 不发 emotion。"""
-    agent, _model = _cue_agent([[AIMessageChunk(content="很遗憾。[[cue:sad]]")]])
+    agent, _model = _cue_agent([[ModelResponse(content="很遗憾。[[cue:sad]]")]])
     async for _ in agent.run(_ctx()):
         pass
 
@@ -321,7 +319,7 @@ async def test_cue_run_skips_post_run_emotion() -> None:
 @pytest.mark.asyncio
 async def test_cue_path_off_emits_no_cue_events() -> None:
     """cue 路径关闭（默认）：无 character.cue 事件、文本原样（M-B 行为零回归）。"""
-    agent = _plain_agent([[AIMessageChunk(content="纯文本回复")]])
+    agent = _plain_agent([[ModelResponse(content="纯文本回复")]])
     events = [(t, p) async for t, p in agent.run(_ctx())]
     assert not any(t == "character.cue" for t, _ in events)
     assert next(p for t, p in events if t == "text.end").full_text == "纯文本回复"
@@ -442,9 +440,8 @@ def test_action_example_words() -> None:
 @pytest.mark.asyncio
 async def test_cue_agent_injects_skin_capabilities() -> None:
     """G2：skin_provider 返回清单 → system prompt 只教该皮肤可演动作。"""
-    calls = [[AIMessageChunk(content="好。")]]
-    model = ScriptedChatModel(calls=calls)
-    agent, model = _cue_agent(calls, skin_provider=lambda: _skin_with_actions("wink"))
+    script = [[ModelResponse(content="好。")]]
+    agent, model = _cue_agent(script, skin_provider=lambda: _skin_with_actions("wink"))
     async for _ in agent.run(_ctx()):
         pass
     system = _system_text(model)
@@ -456,13 +453,12 @@ async def test_cue_agent_injects_skin_capabilities() -> None:
 @pytest.mark.asyncio
 async def test_cue_agent_skin_provider_error_falls_back() -> None:
     """G2：provider 抛异常 → 回落静态全词表，回合不失败。"""
-    calls = [[AIMessageChunk(content="好。")]]
-    model = ScriptedChatModel(calls=calls)
+    script = [[ModelResponse(content="好。")]]
 
     def _boom() -> Any:
         raise RuntimeError("registry down")
 
-    agent, model = _cue_agent(calls, skin_provider=_boom)
+    agent, model = _cue_agent(script, skin_provider=_boom)
     events = [(t, p) async for t, p in agent.run(_ctx())]
     assert any(t == "text.end" for t, _ in events)  # 回合正常完成
     system = _system_text(model)
@@ -473,9 +469,8 @@ async def test_cue_agent_skin_provider_error_falls_back() -> None:
 @pytest.mark.asyncio
 async def test_cue_agent_without_provider_keeps_static_prompt() -> None:
     """G2：未注入 provider（零回归路径）→ 静态全词表。"""
-    calls = [[AIMessageChunk(content="好。")]]
-    model = ScriptedChatModel(calls=calls)
-    agent, model = _cue_agent(calls)
+    script = [[ModelResponse(content="好。")]]
+    agent, model = _cue_agent(script)
     async for _ in agent.run(_ctx()):
         pass
     system = _system_text(model)

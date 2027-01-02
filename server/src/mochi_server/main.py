@@ -77,7 +77,6 @@ from .events import (
     ToolConfirmData,
     make_frame,
 )
-from .langgraph_checkpoints import build_checkpointer
 from .memory import AgnoMemoryService
 from .motion.library import MotionLibrary
 from .paths import get_config_path
@@ -183,16 +182,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             ollama_available=probe.available,
             ollama_model=probe.models[0] if probe.models else None,
         )
-        # checkpoint（ADR-0008 D4）：独立连接独立文件，装配见 langgraph_checkpoints
-        ckpt_conn, saver = await build_checkpointer()
-        app.state.checkpoint_conn = ckpt_conn
         if app.state.memory_service is not None:
             app.state.memory_service.set_auto_extract(config.memory.auto_extract)
         app.state.registry = AgentFactory(
             config,
             KeyStore(),
             store=app.state.store,
-            checkpointer=saver,
             agno_db=app.state.agno_db,
             memory_service=app.state.memory_service,
             config_path=get_config_path(),  # 工具白名单落盘目标（6.5）
@@ -225,10 +220,6 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     write_runtime_file(resolve_port())
     yield
     remove_runtime_file()
-    # 关闭 checkpoint 连接（M1-S4，ADR-0008 D4）
-    ckpt_conn = getattr(app.state, "checkpoint_conn", None)
-    if ckpt_conn is not None:
-        await ckpt_conn.close()
     # 关闭 Agno SQLite 连接池
     agno_db = getattr(app.state, "agno_db", None)
     if agno_db is not None:

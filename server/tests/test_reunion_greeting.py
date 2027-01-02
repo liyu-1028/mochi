@@ -6,9 +6,10 @@ import asyncio
 from typing import Any
 
 import pytest
-from fakes import AIMessageChunk, ScriptedChatModel, make_test_adapter
+from agno.models.response import ModelResponse
+from fakes import ScriptedAgnoModel
 
-from mochi_server.agent.llm_agent import LLMAgentService
+from mochi_server.agent import AgnoAgentService
 from mochi_server.agent.run_manager import RunManager
 from mochi_server.attention.bridge import CompanionCoordinator
 from mochi_server.attention.engine import (
@@ -105,8 +106,8 @@ async def test_reunion_coordinator_uses_llm_when_available_and_never_emits_stub_
 ):
     # 1. 已接通真实 LLM：先挥手 cue + companion.intent + LLM 生成个性化问候（无伪造 user message）
     sender_llm = FakeSender()
-    model = ScriptedChatModel(calls=[[AIMessageChunk(content="早呀，昨晚睡得还好吗？")]])
-    agent = LLMAgentService(make_test_adapter(model))
+    model = ScriptedAgnoModel(script=[[ModelResponse(content="早呀，昨晚睡得还好吗？")]])
+    agent = AgnoAgentService(model)
     manager_llm = RunManager(agent, sender_llm)
     engine_llm = AttentionEngine(AttentionSettings(), clock=lambda: 10_000)
     coord_llm = CompanionCoordinator(

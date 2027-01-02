@@ -1,6 +1,5 @@
-"""记忆系统（M1-S3 → Agno MemoryManager 升级）：自动沉淀去重、冲突更新、召回与管理。"""
+"""记忆系统（Agno MemoryManager 底座）：自动沉淀去重、冲突覆盖更新、召回与管理。"""
 
 from .agno_memory import AgnoMemoryService
-from .manager import MemoryManager
 
-__all__ = ["AgnoMemoryService", "MemoryManager"]
+__all__ = ["AgnoMemoryService"]

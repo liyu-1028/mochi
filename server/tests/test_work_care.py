@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from mochi_server.agent.adapters.base import ChatMessage
-from mochi_server.agent.llm_agent import _trim_proactive_history, format_body_state_prompt
+from mochi_server.agent.prompt_builder import _trim_proactive_history, format_body_state_prompt
 from mochi_server.attention.bridge import CompanionCoordinator
 from mochi_server.attention.engine import AttentionEngine, AttentionSettings
 from mochi_server.attention.intents import Signal
@@ -131,11 +130,11 @@ def test_body_state_prompt_includes_sanitized_user_work_summary() -> None:
 
 def test_trim_proactive_history_collapses_consecutive_assistant_monologues() -> None:
     history = [
-        ChatMessage(role="user", content="你好"),
-        ChatMessage(role="assistant", content="你好呀"),
-        ChatMessage(role="assistant", content="独白 1"),
-        ChatMessage(role="assistant", content="独白 2"),
-        ChatMessage(role="assistant", content="独白 3"),
+        {"role": "user", "content": "你好"},
+        {"role": "assistant", "content": "你好呀"},
+        {"role": "assistant", "content": "独白 1"},
+        {"role": "assistant", "content": "独白 2"},
+        {"role": "assistant", "content": "独白 3"},
     ]
     trimmed = _trim_proactive_history(history)
     assert [(m["role"], m["content"]) for m in trimmed] == [

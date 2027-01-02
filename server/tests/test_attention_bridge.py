@@ -16,9 +16,10 @@ import asyncio
 from typing import Any
 
 import pytest
-from fakes import AIMessageChunk, ScriptedChatModel, make_test_adapter
+from agno.models.response import ModelResponse
+from fakes import ScriptedAgnoModel
 
-from mochi_server.agent.llm_agent import LLMAgentService
+from mochi_server.agent import AgnoAgentService
 from mochi_server.agent.run_manager import ProactiveStart, RunManager
 from mochi_server.attention.bridge import CompanionCoordinator
 from mochi_server.attention.engine import AttentionEngine, AttentionSettings
@@ -34,11 +35,11 @@ class FakeSender:
         self.frames.append(frame)
 
 
-def _agent(store: SessionStore | None = None) -> LLMAgentService:
-    model = ScriptedChatModel(
-        calls=[[AIMessageChunk(content="连续几次都没跑通，要我换个方向试试吗？")]]
+def _agent(store: SessionStore | None = None) -> AgnoAgentService:
+    model = ScriptedAgnoModel(
+        script=[[ModelResponse(content="连续几次都没跑通，要我换个方向试试吗？")]]
     )
-    return LLMAgentService(make_test_adapter(model), store=store)
+    return AgnoAgentService(model, store=store)
 
 
 def _signal(kind: str, **payload: Any) -> CompanionSignalData:

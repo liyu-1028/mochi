@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from mochi_server.agent.llm_agent import DEFAULT_SYSTEM_PROMPT
 from mochi_server.config import PersonaConfig
 from mochi_server.persona import (
     CATALOG,
+    DEFAULT_SYSTEM_PROMPT,
     DIMENSIONS,
     build_system_prompt,
     valid_preset_id,
