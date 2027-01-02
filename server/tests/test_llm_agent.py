@@ -552,6 +552,29 @@ async def test_reply_cap_keeps_trailing_cue() -> None:
     assert len(end.full_text) <= DEFAULT_MAX_REPLY_CHARS + 1
 
 
+def test_reply_length_requirement_reflects_user_cap_and_pacing() -> None:
+    req_100 = reply_length_requirement(100)
+    assert "100 个字符" in req_100
+    assert "80 字以内" in req_100
+    assert "1~2 句" in req_100
+
+    req_500 = reply_length_requirement(500)
+    assert "500 个字符" in req_500
+
+
+@pytest.mark.asyncio
+async def test_reply_cap_stops_draining_runaway_stream_early() -> None:
+    """模型严重超限时及时终止流读取，不让前端流式指示器空等后续丢弃内容。"""
+    chunks = [AIMessageChunk(content="字" * 30) for _ in range(20)]
+    model = ScriptedChatModel(calls=[chunks])
+    agent = LLMAgentService(make_test_adapter(model), max_reply_chars=100)
+    events = [(t, p) async for t, p in agent.run(_ctx())]
+
+    end = next(p for t, p in events if t == "text.end")
+    assert len(end.full_text) == 101
+    assert end.full_text.endswith("…")
+
+
 @pytest.mark.asyncio
 async def test_reply_under_cap_untouched() -> None:
     """未超限回复零影响：无「…」追加，全文原样。"""

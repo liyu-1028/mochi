@@ -86,6 +86,8 @@ export interface BodyStateSnapshot {
   recentEvents?: string[];
   /** 离线重返后的简短经历摘要（可选） */
   offlineSummary?: string;
+  /** 客户端实时感知到的用户工作强度简述（阶段 I2，可选，只读参考） */
+  userWorkSummary?: string;
 }
 
 /** 发起一次对话回合（run 由客户端生成 UUID，便于乐观 UI 与取消） */
@@ -136,6 +138,7 @@ export const SIGNAL_KINDS = [
   "context_summary",
   "intent_response",
   "reunion",
+  "work_care",
 ] as const;
 export type SignalKind = (typeof SIGNAL_KINDS)[number];
 

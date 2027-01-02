@@ -13,6 +13,7 @@
 import { type Emotion, type IntentDecision } from "@mochi/protocol";
 import { useEffect, useRef, useState } from "react";
 import { useBubbleSide, type BubbleSide } from "../hooks/useBubbleSide";
+import { useTTSState } from "../hooks/useTTS";
 import { useConversation } from "../store/conversation";
 import type { ChatMessage } from "../store/conversation";
 import { MarkdownBody } from "./MarkdownBody";
@@ -110,6 +111,7 @@ export function SpeechBubbleArea({
   const messages = useConversation((s) => s.messages);
   const emotion = useConversation((s) => s.emotion);
   const pendingIntent = useConversation((s) => s.pendingIntent);
+  const ttsActive = useTTSState((s) => s.playing || s.preparing);
   const { prev, latest } = pickBubbleStack(messages);
   const fallbackSide = useBubbleSide(controlledSide !== undefined);
   const side = controlledSide ?? fallbackSide;
@@ -141,11 +143,11 @@ export function SpeechBubbleArea({
     setShowPrev(false);
   }, [prevId]);
 
-  // 自动隐藏计时：流式输出中或鼠标悬停时不倒计时；完成后按字数估算阅读时长
+  // 自动隐藏计时：流式输出中、TTS 合成/播报中或鼠标悬停时不倒计时；播报收口后再按字数估算阅读时长
   useEffect(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     hideTimerRef.current = null;
-    if (latestId === undefined || hidden || hovered || latestStreaming) return;
+    if (latestId === undefined || hidden || hovered || latestStreaming || ttsActive) return;
     const readingText =
       showPrev && prevText ? `${prevText} ${latestText ?? ""}` : (latestText ?? "");
     const delay = computeHideDelay(readingText);
@@ -154,7 +156,7 @@ export function SpeechBubbleArea({
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
     };
-  }, [latestId, latestText, latestStreaming, prevText, hidden, hovered, showPrev]);
+  }, [latestId, latestText, latestStreaming, ttsActive, prevText, hidden, hovered, showPrev]);
 
   const active = !hidden && (latest !== undefined || hasQuickBar);
 

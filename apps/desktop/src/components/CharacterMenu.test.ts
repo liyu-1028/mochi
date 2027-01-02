@@ -1,14 +1,15 @@
 /**
  * CharacterMenu 纯函数测试：
+ * - getMenuSize：列表菜单宽高按条目与窗口尺寸钳制；
  * - clampMenuPosition：菜单不溢出窗口。
  */
 import { describe, expect, it } from "vitest";
 import {
   MENU_HEIGHT,
+  MENU_ITEM_HEIGHT,
   MENU_WIDTH,
   clampMenuPosition,
   getMenuSize,
-  radialPosition,
 } from "./CharacterMenu";
 
 const WIN_W = 320;
@@ -20,19 +21,15 @@ function clamp(x: number, y: number) {
 }
 
 describe("getMenuSize", () => {
-  it("适应窄窗口并保留两侧边距", () => {
-    expect(getMenuSize(180, 240)).toEqual({ width: 164, height: 164 });
+  it("适应窄窗口并保留两侧边距，默认返回完整列表尺寸", () => {
+    expect(getMenuSize(150, 120)).toEqual({ width: 134, height: 104 });
     expect(MENU).toEqual({ width: MENU_WIDTH, height: MENU_HEIGHT });
   });
 
-  it.each([5, 6])("均匀排布 %i 个菜单项，热区不重叠", (count) => {
-    const points = Array.from({ length: count }, (_, index) => radialPosition(index, count));
-    for (const [index, point] of points.entries()) {
-      const next = points[(index + 1) % count];
-      const dx = parseFloat(point.left) - parseFloat(next.left);
-      const dy = parseFloat(point.top) - parseFloat(next.top);
-      expect(Math.hypot(dx, dy)).toBeGreaterThan(24);
-    }
+  it("列表高度随菜单项与分组细线数量线性增长", () => {
+    const fourItems = getMenuSize(Infinity, Infinity, 4, 0);
+    const fiveWithDivider = getMenuSize(Infinity, Infinity, 5, 1);
+    expect(fiveWithDivider.height - fourItems.height).toBeGreaterThan(MENU_ITEM_HEIGHT);
   });
 });
 

@@ -452,20 +452,17 @@ class AttentionEngine:
 
             if is_full:
                 prompt = (
-                    f"（系统提示：这是一次「完整重逢问候」——对方{trigger_label}，"
+                    f"（背景事实：这是一次「完整重逢问候」——用户{trigger_label}，"
                     f"你们已经分开{away_text}（{departed_time_hint}，现在是{returned_period}"
-                    f"{extra_clause}）。请把关闭应用/合盖/关机当作现实中两个人一段时间没见面后的重逢，"
-                    "自然、真诚地和对方打个招呼（1~2 句话，像真实住在桌面上的熟人或朋友，"
-                    "可结合上次离开时段如深夜熬夜与当下时段自然寒暄，也可轻带一句分开期间的小事，"
-                    "切忌机械报精确分钟数、切忌套话模板或道德绑架）。不要使用任何工具。）"
+                    f"{extra_clause}）。请把分开后再次打开应用或开机当作朋友久别重逢，"
+                    "用 Mochi 的口吻自然、真诚地和用户打个招呼，1~2 句简短暖心的话即可。不要使用工具。）"
                 )
             else:
                 prompt = (
-                    f"（系统提示：这是一次「轻招呼」——对方{trigger_label}，"
+                    f"（背景事实：这是一次「轻招呼」——用户{trigger_label}，"
                     f"你们刚才短暂分开了{away_text}（{departed_time_hint}，现在是{returned_period}"
-                    f"{extra_clause}）。请像平时就在身边的伙伴那样自然地轻声打个简短招呼"
-                    "（1 句话、25 字以内即可，轻松不打扰，不要像客服一样机械说「欢迎回来」，"
-                    "也不要报精确分钟数）。不要使用任何工具。）"
+                    f"{extra_clause}）。请用 Mochi 的口吻像身边的朋友那样轻声打个简短招呼，"
+                    "1 句话、25 字以内即可。不要使用工具。）"
                 )
 
             return Intent(
@@ -477,6 +474,71 @@ class AttentionEngine:
                 priority=1,
                 trigger_prompt=prompt,
             )
+        if kind == "work_care":
+            care_type = _sanitize_signal_str(payload.get("careType"), 32)
+            app_cat = _sanitize_signal_str(payload.get("appCategory"), 24)
+            app_word = {
+                "ide": "开发工具",
+                "browser": "浏览器",
+                "chat": "聊天沟通软件",
+                "media": "影音内容",
+            }.get(app_cat, "电脑前")
+            intensity = _sanitize_signal_str(payload.get("intensity"), 16)
+            intensity_word = {
+                "high": "高强度连续忙碌",
+                "medium": "持续专注工作",
+                "light": "持续守在屏幕前",
+            }.get(intensity, "持续忙碌")
+
+            if care_type == "overwork_break":
+                active_min = _as_int(payload.get("activeMinutes"), 0)
+                if active_min < 35:
+                    return Intent(intent_id=intent_id, kind="silent", signal=signal)
+                return Intent(
+                    intent_id=intent_id,
+                    kind="ask_intent",
+                    action="ask",
+                    signal=signal,
+                    dedupe_key=key or "work_care:break",
+                    quick_replies=("later", "dismiss"),
+                    expires_at=self._clock() + self._settings.ask_expires_ms,
+                    priority=0,
+                    trigger_prompt=(
+                        f"（背景事实：用户刚刚在{app_word}{intensity_word}了大约 {active_min} 分钟，"
+                        "现在正好停下手歇口气。请用 Mochi 的口吻直接说 1 句简短温柔的话，"
+                        "关心用户并顺口提醒活动一下肩颈或喝口水。只说 1 句话，不要使用工具。）"
+                    ),
+                )
+
+            if care_type == "late_night_care":
+                active_min = _as_int(payload.get("activeMinutes"), 0)
+                local_hour = _as_int(payload.get("localHour"), -1)
+                if active_min < 25:
+                    return Intent(intent_id=intent_id, kind="silent", signal=signal)
+                hour_hint = (
+                    f"凌晨 {local_hour} 点多"
+                    if 0 <= local_hour <= 4
+                    else f"深夜 {local_hour} 点多"
+                    if local_hour >= 22
+                    else "夜深了"
+                )
+                return Intent(
+                    intent_id=intent_id,
+                    kind="ask_intent",
+                    action="ask",
+                    signal=signal,
+                    dedupe_key=key or "work_care:late_night",
+                    quick_replies=("later", "dismiss"),
+                    expires_at=self._clock() + self._settings.ask_expires_ms,
+                    priority=0,
+                    trigger_prompt=(
+                        f"（背景事实：现在已经是{hour_hint}，用户还在{app_word}连续忙了大约 {active_min} 分钟，"
+                        "刚刚停手喘口气。请用 Mochi 的口吻直接说 1 句简短体贴的话，"
+                        "轻声提醒早点收尾休息。只说 1 句话，不要使用工具。）"
+                    ),
+                )
+
+            return Intent(intent_id=intent_id, kind="silent", signal=signal)
         # idle / touch / drag / message / tool_started / tool_needs_user /
         # context_summary / intent_response（经 handle_intent_response 处理）
         return Intent(intent_id=intent_id, kind="silent", signal=signal)

@@ -64,6 +64,7 @@ pub fn run() {
             focus::foreground_bounds,
             focus::perception_capabilities,
             focus::sample_perception,
+            power_events::sample_screen_status,
             diagnostics::export_diagnostics,
             diagnostics::write_text_file,
             diagnostics::read_text_file,

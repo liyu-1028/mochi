@@ -413,4 +413,41 @@ describe("回合与会话清理", () => {
     scheduleReplyCue(scheduler, old.cue, old.ts, Date.now());
     expect(frame()).toEqual([]);
   });
+
+  it("语音接口存在 1~2s 响应时延时，preparing 持续为 true 并与 playing 无缝衔接（不掉出特写态）", async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof ttsApi.stream>>) => void;
+    vi.mocked(ttsApi.stream).mockReturnValue(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    start();
+    event("text.delta", { delta: "你好呀！" });
+    finish("你好呀！");
+    // text.end 刚结束、云端 TTS 还在请求中：preparing 立即为 true，不会出现空档
+    expect(useTTSState.getState().preparing).toBe(true);
+    expect(useTTSState.getState().playing).toBe(false);
+
+    // 模拟 1.5s 后音频到达开始播放：原子切换 preparing -> playing
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(useTTSState.getState().preparing).toBe(true);
+    resolve({ audio: new Blob(["ok"]), engine: "cosyvoice", mediaType: "audio/mpeg" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useTTSState.getState().preparing).toBe(false);
+    expect(useTTSState.getState().playing).toBe(true);
+
+    // 播完后全部归零
+    ttsPlayer.onEnded?.();
+    expect(useTTSState.getState().preparing).toBe(false);
+    expect(useTTSState.getState().playing).toBe(false);
+  });
+
+  it("语音合成超 4s 软超时或失败时 preparing 准确收口为 false，不卡死特写态", async () => {
+    vi.mocked(ttsApi.stream).mockReturnValue(new Promise(() => {}));
+    start();
+    finish("慢音频");
+    expect(useTTSState.getState().preparing).toBe(true);
+    await vi.advanceTimersByTimeAsync(SPEECH_PREPARE_TIMEOUT_MS);
+    expect(useTTSState.getState().preparing).toBe(false);
+  });
 });

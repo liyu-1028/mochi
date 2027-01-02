@@ -196,6 +196,12 @@ class CompanionCoordinator:
             if self._llm_available is not None and not self._llm_available():
                 logger.info("未配置真实 LLM（trial 模式），重逢仅做 Live2D 挥手不发兜底文本")
                 return
+        elif intent.signal.kind == "work_care":
+            # 工作强度关怀：先给轻柔关切动作；同样坚持零模板兜底，仅在接通真实 LLM 时开口
+            await self._emit_proactive_action("comfort")
+            if self._llm_available is not None and not self._llm_available():
+                logger.info("未配置真实 LLM（trial 模式），工作关怀仅做无声关切动作不发兜底文本")
+                return
         expires = intent.expires_at or (_now_ms() + self._engine.settings.ask_expires_ms)
         with contextlib.suppress(Exception):
             await self._send(

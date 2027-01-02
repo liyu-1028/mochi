@@ -247,13 +247,14 @@ class BodyStateSnapshot(CamelModel):
     project_summary: str | None = Field(default=None, max_length=160)
     recent_events: list[str] | None = Field(default=None, max_length=4)
     offline_summary: str | None = Field(default=None, max_length=160)
+    user_work_summary: str | None = Field(default=None, max_length=160)
 
     @field_validator("activity", "mood", "relation_tier", mode="before")
     @classmethod
     def _sanitize_short_text(cls, value: Any) -> str:
         return _clean_body_text(value, 64)
 
-    @field_validator("project_summary", "offline_summary", mode="before")
+    @field_validator("project_summary", "offline_summary", "user_work_summary", mode="before")
     @classmethod
     def _sanitize_optional_summary(cls, value: Any) -> str | None:
         if value is None:
@@ -330,6 +331,7 @@ SIGNAL_KINDS = (
     "context_summary",
     "intent_response",
     "reunion",
+    "work_care",
 )
 
 #: 信号显著性 0~3（弱/普通/强，调研报告 §4.2）

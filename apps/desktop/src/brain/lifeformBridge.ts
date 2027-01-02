@@ -7,6 +7,9 @@
  */
 import type { BodyStateSnapshot } from "@mochi/protocol";
 import { REUNION_PENDING_TTL_MS, type ReunionEvent } from "./reunion";
+import type { WorkCareEvent } from "./workIntensity";
+
+export const WORK_CARE_PENDING_TTL_MS = 60_000;
 
 export interface UserChatDeliveryMeta {
   shippedOfflineSummary: boolean;
@@ -14,11 +17,14 @@ export interface UserChatDeliveryMeta {
 
 type UserChatListener = (text: string, meta: UserChatDeliveryMeta) => void;
 type ReunionListener = (event: ReunionEvent) => void;
+type WorkCareListener = (event: WorkCareEvent) => void;
 
 let latestSnapshot: BodyStateSnapshot | null = null;
 let pendingReunion: ReunionEvent | null = null;
+let pendingWorkCare: WorkCareEvent | null = null;
 const userChatListeners = new Set<UserChatListener>();
 const reunionListeners = new Set<ReunionListener>();
+const workCareListeners = new Set<WorkCareListener>();
 
 export function publishBodyStateSnapshot(snapshot: BodyStateSnapshot | null): void {
   latestSnapshot = snapshot
@@ -87,9 +93,40 @@ export function subscribeReunion(listener: ReunionListener): () => void {
   };
 }
 
+/** 发布一次工作强度/低电关怀事件（WS 暂断时保留 60s，连上后自动消费一次）。 */
+export function publishPendingWorkCare(event: WorkCareEvent | null): void {
+  pendingWorkCare = event ? { ...event } : null;
+  if (!pendingWorkCare) return;
+  const copy = { ...pendingWorkCare };
+  for (const fn of workCareListeners) {
+    try {
+      fn(copy);
+    } catch {
+      // 隔离监听器异常
+    }
+  }
+}
+
+export function consumePendingWorkCare(nowMs = Date.now()): WorkCareEvent | null {
+  const evt = pendingWorkCare;
+  pendingWorkCare = null;
+  if (!evt) return null;
+  if (nowMs - evt.occurredAtMs > WORK_CARE_PENDING_TTL_MS) return null;
+  return { ...evt };
+}
+
+export function subscribeWorkCare(listener: WorkCareListener): () => void {
+  workCareListeners.add(listener);
+  return () => {
+    workCareListeners.delete(listener);
+  };
+}
+
 export function resetLifeformBridge(): void {
   latestSnapshot = null;
   pendingReunion = null;
+  pendingWorkCare = null;
   userChatListeners.clear();
   reunionListeners.clear();
+  workCareListeners.clear();
 }

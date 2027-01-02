@@ -94,6 +94,7 @@ export class LifeformRuntime {
   private recentHighlights: Array<{ tsMs: number; text: string }> = [];
   private offlineSummaryDelivered = false;
   private pendingUserMessages: Array<{ nowMs: number; shippedOfflineSummary: boolean }> = [];
+  private userWorkSummary: string | null = null;
 
   // 本地 UI 偏好（从 stagePrefs 单一事实源加载，切 Tab/重启不丢）
   private microAudioEnabled = loadStagePrefs().microAudioEnabled;
@@ -256,6 +257,11 @@ export class LifeformRuntime {
       this.microAudioEnabled = prefs.microAudioEnabled;
     if (typeof prefs.visualEmotesEnabled === "boolean")
       this.visualEmotesEnabled = prefs.visualEmotesEnabled;
+  }
+
+  /** 同步最新工作强度/电源简述，随 chat.send 的 BodyStateSnapshot 供大脑自然感知。 */
+  setUserWorkSummary(summary: string | null): void {
+    this.userWorkSummary = summary && summary.trim() ? summary.trim() : null;
   }
 
   /** 运行时更新并持久化感知授权开关，写入溯源事件。 */
@@ -536,6 +542,9 @@ export class LifeformRuntime {
     if (freshHighlights.length > 0) out.recentEvents = freshHighlights;
     if (snap.offlineSummary && !this.offlineSummaryDelivered) {
       out.offlineSummary = snap.offlineSummary;
+    }
+    if (this.userWorkSummary) {
+      out.userWorkSummary = this.userWorkSummary;
     }
     return out;
   }

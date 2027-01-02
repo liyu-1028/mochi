@@ -24,6 +24,8 @@ export interface ReplyPlayback {
 
 interface TTSState {
   playing: boolean;
+  /** 云端/本地 TTS 正在合成或解码中（防止 text.end 到真正出声之间的 1~3s 空档提前退出特写或收起气泡） */
+  preparing: boolean;
   engine: string | null;
   /** 播报上下文（M-C）：cueScheduler 的句对齐基准；playing=false 时仍保留末次值 */
   speechText: string;
@@ -36,6 +38,7 @@ interface TTSState {
 
 const TTS_INITIAL = {
   playing: false,
+  preparing: false,
   engine: null,
   speechText: "",
   speechStartedAt: 0,
@@ -60,7 +63,7 @@ function stopAudio(): void {
 
 export function stopSpeaking(): void {
   stopAudio();
-  useTTSState.setState((s) => ({ reply: null, replyEpoch: s.replyEpoch + 1 }));
+  useTTSState.setState((s) => ({ preparing: false, reply: null, replyEpoch: s.replyEpoch + 1 }));
 }
 
 type SpeechOutcome = "played" | "unavailable" | "cancelled";
@@ -102,6 +105,7 @@ export async function speakText(
     if (!started) return "unavailable";
     useTTSState.setState({
       playing: true,
+      preparing: false,
       engine: result.engine,
       speechText: text,
       speechStartedAt: startedAt,
@@ -130,6 +134,9 @@ export function connectReplyPlayback(): () => void {
     controller?.abort();
     controller = null;
     preparing = false;
+    if (useTTSState.getState().preparing) {
+      useTTSState.setState({ preparing: false });
+    }
   };
   const currentReply = (epoch: number) => {
     const s = useTTSState.getState();
@@ -137,7 +144,7 @@ export function connectReplyPlayback(): () => void {
   };
   const showText = (epoch: number) => {
     const reply = currentReply(epoch);
-    if (reply) useTTSState.setState({ reply: { ...reply, mode: "text" } });
+    if (reply) useTTSState.setState({ reply: { ...reply, mode: "text" }, preparing: false });
   };
   const fallbackToText = (epoch: number) => {
     const reply = currentReply(epoch);
@@ -180,6 +187,7 @@ export function connectReplyPlayback(): () => void {
     if (!reply || !voiceExpected) return;
     clearPreparation();
     preparing = true;
+    useTTSState.setState({ preparing: true });
     controller = new AbortController();
     // 软超时只释放动作：慢合成随后仍可播放，但不重建已推进的文字时间轴。
     timer = setTimeout(() => showText(epoch), SPEECH_PREPARE_TIMEOUT_MS);

@@ -25,8 +25,14 @@ import { focusGuard } from "../brain/focusGuard";
 import {
   publishBodyStateSnapshot,
   publishPendingReunion,
+  publishPendingWorkCare,
   subscribeUserChat,
 } from "../brain/lifeformBridge";
+import {
+  WorkIntensityTracker,
+  type ScreenStatusSample,
+  type WorkCareType,
+} from "../brain/workIntensity";
 import { LifeformRuntime } from "../brain/lifeformRuntime";
 import {
   AWAY_IDLE_MIN_MS,
@@ -115,15 +121,21 @@ export function Live2DStage({
   const conversationEmotion = useConversation((s) => s.emotion);
   const conversationEmotionSeq = useConversation((s) => s.emotionSeq);
   const ttsPlaying = useTTSState((s) => s.playing);
+  const ttsPreparing = useTTSState((s) => s.preparing);
   const lastTextDelta = useConversation((s) => s.lastTextDelta);
   const lastTextDeltaAt = useConversation((s) => s.lastTextDeltaAt);
   const powerSave = useSettings((s) => s.powerSave);
 
   const effectiveState = ttsPlaying ? "talking" : state;
+  // 说话活跃周期覆盖：文字流式输出 + 云端 TTS 合成在途 + 真实音频播报，彻底消除时延空档导致特写反复横跳
+  const speechActive = effectiveState === "talking" || ttsPreparing;
+  const companionActive = interactionOpen || speechActive;
   const interactionOpenRef = useRef(interactionOpen);
   interactionOpenRef.current = interactionOpen;
   const effectiveStateRef = useRef(effectiveState);
   effectiveStateRef.current = effectiveState;
+  const speechActiveRef = useRef(speechActive);
+  speechActiveRef.current = speechActive;
   const ttsPlayingRef = useRef(ttsPlaying);
   ttsPlayingRef.current = ttsPlaying;
   const powerSaveRef = useRef(powerSave);
@@ -133,26 +145,24 @@ export function Live2DStage({
   const skinLabelRef = useRef(skinLabel);
   skinLabelRef.current = skinLabel;
 
-  // 关闭聊天后保留 2.2s 余韵再柔缓收拢，避免神态尚未落定就突然跳回常驻态
-  const prevInteractionRef = useRef(interactionOpen);
+  // 聊天收起或语音播报结束后统一保留 2.2s 余韵再柔缓收拢，避免神态尚未落定或 TTS 延迟瞬间闪退全貌
+  const prevCompanionActiveRef = useRef(companionActive);
   useEffect(() => {
     let timer: number | undefined;
-    if (prevInteractionRef.current && !interactionOpen) {
+    if (prevCompanionActiveRef.current && !companionActive) {
       setLingerCompanion(true);
       timer = window.setTimeout(() => setLingerCompanion(false), COMPANION_LINGER_MS);
-    } else if (interactionOpen) {
+    } else if (companionActive) {
       setLingerCompanion(false);
     }
-    prevInteractionRef.current = interactionOpen;
+    prevCompanionActiveRef.current = companionActive;
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [interactionOpen]);
+  }, [companionActive]);
 
   const hybridMode: HybridViewMode =
-    pinnedCompanion || lingerCompanion || interactionOpen || effectiveState === "talking"
-      ? "companion"
-      : "ambient";
+    pinnedCompanion || lingerCompanion || companionActive ? "companion" : "ambient";
   const hybridModeRef = useRef<HybridViewMode>(hybridMode);
   hybridModeRef.current = hybridMode;
 
@@ -251,9 +261,13 @@ export function Live2DStage({
     let lastWallTickMs = Date.now();
     let lastSleepAtMs: number | null = null;
     let maxIdleSeenMs = 0;
+    const workTracker = new WorkIntensityTracker();
+    let lastScreenPollAtMs = 0;
+    let cachedScreenAsleep: boolean | null = null;
 
     const handleReunion = (reunion: ReunionEvent | null) => {
       if (!alive || !reunion) return;
+      workTracker.resetSession();
       // 见面瞬间先做自然肢体挥手，LLM 问候交由服务端 companion.signal 生成（无本地模板兜底）
       pendingLocalCueRef.current = "wave";
       const snap = rt.snapshot();
@@ -261,6 +275,7 @@ export function Live2DStage({
       setAtmosphere(
         computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
       );
+      rt.setUserWorkSummary(null);
       publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
       publishPendingReunion(reunion);
     };
@@ -282,7 +297,8 @@ export function Live2DStage({
     });
 
     if (import.meta.env.DEV) {
-      (window as unknown as Record<string, unknown>).__mochiTriggerReunion = (
+      const devWin = window as unknown as Record<string, unknown>;
+      devWin.__mochiTriggerReunion = (
         awayMinutes: number,
         trigger: ReunionTrigger = "system_wake",
       ) => {
@@ -292,6 +308,29 @@ export function Live2DStage({
           handleReunion(evt);
           return evt;
         });
+      };
+      devWin.__mochiTriggerWorkCare = (
+        careType: WorkCareType = "overwork_break",
+        overrides: Partial<{
+          activeMinutes: number;
+          appCategory: string;
+          localHour: number;
+        }> = {},
+      ) => {
+        const now = Date.now();
+        const evt = {
+          careType,
+          occurredAtMs: now,
+          activeMinutes: overrides.activeMinutes ?? (careType === "late_night_care" ? 42 : 58),
+          intensity: "high" as const,
+          avgApm: 72,
+          appCategory: overrides.appCategory ?? "ide",
+          localHour:
+            overrides.localHour ?? (careType === "late_night_care" ? 1 : new Date(now).getHours()),
+          dedupeKey: careType === "late_night_care" ? "work_care:late_night" : "work_care:break",
+        };
+        publishPendingWorkCare(evt);
+        return evt;
       };
     }
 
@@ -315,19 +354,35 @@ export function Live2DStage({
       const perms = rt.currentState.permissions;
       let idleMs: number | null = null;
       let externalAudioPlaying: boolean | null = null;
-      if (isTauri() && !document.hidden && !focusGuard.getState().protected) {
+      let windowCategory: string | null = null;
+      let inputRateApm: number | null = null;
+      const focusState = focusGuard.getState();
+      if (isTauri() && !document.hidden && !focusState.protected) {
         if (perms.systemIdle) {
           idleMs = await invoke<number | null>("system_idle_ms").catch(() => null);
         }
         if (perms.windowCategory || perms.inputRate || perms.audioPlayback) {
-          const sample = await invoke<{ audioPlaying: boolean | null }>("sample_perception", {
+          const sample = await invoke<{
+            windowCategory: string | null;
+            inputRateApm: number | null;
+            audioPlaying: boolean | null;
+          }>("sample_perception", {
             query: {
               windowCategory: perms.windowCategory,
               inputRate: perms.inputRate,
               audioPlayback: perms.audioPlayback,
             },
           }).catch(() => null);
+          windowCategory = sample?.windowCategory ?? null;
+          inputRateApm = sample?.inputRateApm ?? null;
           externalAudioPlaying = sample?.audioPlaying ?? null;
+        }
+        if (nowWall - lastScreenPollAtMs >= 10_000) {
+          lastScreenPollAtMs = nowWall;
+          const screenSample = await invoke<ScreenStatusSample>("sample_screen_status").catch(
+            () => null,
+          );
+          if (screenSample) cachedScreenAsleep = screenSample.screenAsleep;
         }
       }
       if (!alive) return;
@@ -347,6 +402,22 @@ export function Live2DStage({
           maxIdleSeenMs = 0;
         }
       }
+
+      const focusedNow = focusGuard.getState().active;
+      const workRes = workTracker.step({
+        nowMs: nowWall,
+        localHour: new Date(nowWall).getHours(),
+        systemIdleMs: idleMs,
+        inputRateApm,
+        windowCategory,
+        screenAsleep: cachedScreenAsleep,
+        focusGuarded: focusedNow || focusState.protected,
+      });
+      rt.setUserWorkSummary(workRes.snapshot.summary);
+      if (workRes.careEvent) {
+        publishPendingWorkCare(workRes.careEvent);
+      }
+
       const cur = getCursor();
       const cursorNovelty =
         perms.cursorMotion &&
@@ -355,7 +426,6 @@ export function Live2DStage({
         Math.hypot(cur.x - lastCursor.x, cur.y - lastCursor.y) > 90;
       lastCursor = cur;
 
-      const focusedNow = focusGuard.getState().active;
       const snap = rt.stepDecision({
         focused: focusedNow,
         idleMs,
@@ -367,9 +437,9 @@ export function Live2DStage({
       setAtmosphere(
         computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
       );
-      // 专注模式自动低调收拢：未打开聊天且非说话期时自动退出特写钉选，轻柔退居角落
+      // 专注模式自动低调收拢：未打开聊天且非说话/语音播报期时自动退出特写钉选，轻柔退居角落
       const chatActive = interactionOpenRef.current;
-      const talkingNow = effectiveStateRef.current === "talking";
+      const talkingNow = speechActiveRef.current;
       if (focusedNow && !chatActive && !talkingNow) {
         setPinnedCompanion(false);
         setFocusQuiet(true);
@@ -393,6 +463,7 @@ export function Live2DStage({
           relation: snap.relationTier,
           needs: rt.currentState.needs,
           offlineSummary: snap.offlineSummary,
+          work: workRes.snapshot,
         };
       }
     }, 1000);

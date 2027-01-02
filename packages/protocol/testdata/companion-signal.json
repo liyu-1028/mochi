@@ -31,7 +31,8 @@
       "commitment_due",
       "context_summary",
       "intent_response",
-      "reunion"
+      "reunion",
+      "work_care"
     ],
     "SIGNAL_SALIENCE": [0, 1, 2, 3],
     "INTENT_ACTIONS": ["speak", "ask"],

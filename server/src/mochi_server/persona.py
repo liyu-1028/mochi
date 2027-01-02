@@ -20,7 +20,8 @@ from .config import PersonaConfig
 # 权威定义在本模块——persona 是提示词内容的领域归属；
 # llm_agent 反向引用（单向依赖，避免 agent 包 ↔ persona 循环导入）。
 DEFAULT_SYSTEM_PROMPT = (
-    "你是 Mochi，一只温暖可爱的桌面 AI 伙伴。请用自然、亲切、简洁的中文与用户对话，像朋友一样陪伴。"
+    "你的名字叫 Mochi，是陪在用户身边的好朋友。"
+    "请用第一人称「我」，以自然、亲切、简短的中文和用户交流。"
 )
 
 # 维度标识（顺序即 prompt 分段顺序）：灵魂 → 性格 → 说话风格。
@@ -252,7 +253,10 @@ def build_system_prompt(persona: PersonaConfig) -> str:
     if not any(resolved.values()):
         return DEFAULT_SYSTEM_PROMPT
 
-    parts = ["你是 Mochi，一只桌面 AI 伙伴。以下是你的人物设定，请在所有对话中始终保持："]
+    parts = [
+        "你的名字叫 Mochi，是陪在用户身边的好朋友，请用第一人称「我」自然说话。"
+        "以下是你的人物设定，请在所有对话中始终保持："
+    ]
     for dim in DIMENSIONS:
         text = resolved[dim]
         if text:

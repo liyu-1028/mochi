@@ -21,16 +21,20 @@ import { useCallback, useEffect, useRef } from "react";
 import { useAttentionSignals } from "./useAttentionSignals";
 import { focusGuard, useFocusGuard } from "../brain/focusGuard";
 import {
+  WORK_CARE_PENDING_TTL_MS,
   consumePendingReunion,
+  consumePendingWorkCare,
   getBodyStateSnapshot,
   notifyUserChat,
   subscribeReunion,
+  subscribeWorkCare,
 } from "../brain/lifeformBridge";
 import {
   REUNION_PENDING_TTL_MS,
   toReunionSignalPayload,
   type ReunionEvent,
 } from "../brain/reunion";
+import { toWorkCareSignalPayload, type WorkCareEvent } from "../brain/workIntensity";
 import { sessionApi } from "../api/configClient";
 import { DEFAULT_SIDECAR_PORT, getRuntimePort } from "../api/sidecarRuntime";
 import { historyToMessages, useConversation } from "../store/conversation";
@@ -218,6 +222,30 @@ export function useMochiConnection(url: string) {
       }
     });
   }, [dispatchReunion]);
+
+  // 阶段 I2 工作强度关怀：仅在自然停顿呼吸点触发，由服务端 LLM 生成自然关怀
+  const dispatchWorkCare = useCallback(
+    (evt: WorkCareEvent | null) => {
+      if (!evt || useConversation.getState().status !== "connected") return;
+      sendSignal("work_care", 1, toWorkCareSignalPayload(evt), {
+        dedupeKey: evt.dedupeKey,
+        expiresAt: evt.occurredAtMs + WORK_CARE_PENDING_TTL_MS,
+      });
+    },
+    [sendSignal],
+  );
+  useEffect(() => {
+    if (status === "connected") {
+      dispatchWorkCare(consumePendingWorkCare());
+    }
+  }, [status, dispatchWorkCare]);
+  useEffect(() => {
+    return subscribeWorkCare(() => {
+      if (useConversation.getState().status === "connected") {
+        dispatchWorkCare(consumePendingWorkCare());
+      }
+    });
+  }, [dispatchWorkCare]);
 
   // DEV 观测/驱动钩子（M-D GUI 实测用，沿用 __mochiDirector 先例）：
   // 信号必须走前端自身连接（事件只回给提交方连接），测试经此注入

@@ -1,21 +1,16 @@
 /**
- * CharacterMenu —— 右键 Mochi 的上下文菜单（M1-CTX）。
+ * CharacterMenu —— 右键 Mochi 的列表式上下文菜单（M1-CTX）。
  *
- * webview 自绘（非 Tauri 原生菜单）：与透明窗口卡片风格统一，零 Rust 改动；
+ * webview 自绘（非 Tauri 原生菜单）：与方案 B 瓷白磨砂漫画气泡视觉统一，零 Rust 改动；
  * 系统托盘（S2）走原生，两套职责分离。
  *
- * 交互：光标处弹出（clamp 到窗口内）、点外部/Esc/选中即关、↑↓+Enter 键盘可达。
+ * 交互：光标处弹出（clamp 到窗口内）、点外部/Esc/选中即关、↑↓/Home/End+Enter 键盘可达。
  *
  * 点外部关闭走透明 backdrop（菜单下方铺满窗口的隐形层）：菜单打开期间
  * 窗口交互被它接管，点谁都是「先关菜单」，与系统下拉菜单语义一致。
  * backdrop 之上再叠 window 捕获监听 + blur + hasFocus 轮询兜底。
- *
- * 打开时 setFocus 取焦是关键前提：macOS 右键不会让窗口成为 key window，
- * 不取焦则「直接点其他应用」没有失焦事件、blur 不触发，菜单关不掉；
- * 且未持焦窗口的首个左键会被系统吃掉做激活（acceptsFirstMouse），
- * backdrop 也收不到。取焦后这些路径全部恢复正常。
  */
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
@@ -26,6 +21,8 @@ type MenuEntry = {
   id: MenuItemId | "devtools";
   icon: string;
   labelKey: string;
+  /** 是否在该条目上方显示分组细线（用于区隔开发期诊断项） */
+  dividerBefore?: boolean;
   /** 自包含动作（不冒泡给 onSelect）：目前仅 devtools（开发期诊断入口） */
   action?: () => void;
 };
@@ -61,6 +58,7 @@ if (import.meta.env.DEV) {
     id: "devtools",
     icon: "M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16",
     labelKey: "menu.devtools",
+    dividerBefore: true,
     action: () => {
       if (!("__TAURI_INTERNALS__" in window)) return;
       void invoke("plugin:webview|internal_toggle_devtools").catch((err) =>
@@ -70,18 +68,29 @@ if (import.meta.env.DEV) {
   });
 }
 
-export const MENU_WIDTH = 216;
-export const MENU_HEIGHT = MENU_WIDTH;
+export const MENU_WIDTH = 164;
+export const MENU_ITEM_HEIGHT = 34;
+const MENU_PADDING_Y = 12;
+const MENU_DIVIDER_HEIGHT = 9;
 
-/** 菜单像素尺寸（clamp 定位估算用，与 CSS 固定尺寸一致）。 */
-export function getMenuSize(winW = Infinity, winH = Infinity) {
-  const size = Math.max(0, Math.min(MENU_WIDTH, winW - 16, winH - 16));
-  return { width: size, height: size };
-}
+export const MENU_HEIGHT =
+  MENU_ITEMS.length * MENU_ITEM_HEIGHT +
+  MENU_PADDING_Y +
+  MENU_ITEMS.filter((item) => item.dividerBefore).length * MENU_DIVIDER_HEIGHT;
 
-export function radialPosition(index: number, count: number) {
-  const angle = (index / count) * Math.PI * 2;
-  return { left: `${50 + 36 * Math.sin(angle)}%`, top: `${50 - 36 * Math.cos(angle)}%` };
+/** 列表菜单像素尺寸（clamp 定位估算用，与 CSS 列表高度一致）。 */
+export function getMenuSize(
+  winW = Infinity,
+  winH = Infinity,
+  itemCount = MENU_ITEMS.length,
+  dividerCount = MENU_ITEMS.filter((item) => item.dividerBefore).length,
+) {
+  const naturalH =
+    itemCount * MENU_ITEM_HEIGHT + MENU_PADDING_Y + dividerCount * MENU_DIVIDER_HEIGHT;
+  return {
+    width: Math.max(0, Math.min(MENU_WIDTH, winW - 16)),
+    height: Math.max(0, Math.min(naturalH, winH - 16)),
+  };
 }
 
 /** 纯函数：把光标坐标 clamp 到窗口内（含 pad 边距），防菜单溢出动态窗口。 */
@@ -107,8 +116,6 @@ interface CharacterMenuProps {
   onClose: () => void;
 }
 
-// （MENU_ITEMS 已在上方模块级定义，含 DEV 构建的 devtools 项）
-
 export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
   const { t } = useI18n();
   const [focused, setFocused] = useState(0);
@@ -117,12 +124,10 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
   const winW = window.innerWidth;
   const winH = window.innerHeight;
   const { width, height } = getMenuSize(winW, winH);
-  const pos = clampMenuPosition(x - width / 2, y - height / 2, width, height, winW, winH);
+  // 贴近右键光标点展开，靠边时自动收回窗口内
+  const pos = clampMenuPosition(x, y, width, height, winW, winH);
 
-  // 打开菜单时主动让窗口取焦。
-  // macOS 右键不会把窗口变成 key window：若不取焦，之后「直接点其他应用」
-  // 不存在失焦过程、blur 永远不触发，菜单就关不掉（取焦后一切正常：
-  // 点其他应用 → blur → 关；窗口内点击也能正常送达 backdrop）。
+  // 打开菜单时主动让窗口取焦（macOS 右键不会自动让窗口成为 key window）
   useEffect(() => {
     if ("__TAURI_INTERNALS__" in window) {
       getCurrentWindow()
@@ -133,8 +138,7 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
     }
   }, []);
 
-  // 焦点流失轮询兜底：blur 偶发不触发时（如取焦失败、系统级焦点切换），
-  // 通过 hasFocus() 的「有→无」跳变关闭。只监听跳变，避免打开即误关。
+  // 焦点流失轮询兜底：blur 偶发不触发时通过 hasFocus() 的「有→无」跳变关闭
   useEffect(() => {
     let hadFocus = document.hasFocus();
     const timer = setInterval(() => {
@@ -145,10 +149,6 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
     return () => clearInterval(timer);
   }, [onClose]);
 
-  // 兜底关闭（主路径是下方 backdrop）：
-  // - 窗口失焦（点了其他应用/桌面）→ 关闭；
-  // - 捕获阶段 pointerdown/contextmenu → 关闭（捕获先于 drag.js 的 document
-  //   冒泡拦截，事件一定能到达；backdrop 之上的极端路径双保险）。
   useEffect(() => {
     const isOutside = (target: EventTarget | null) =>
       menuRef.current !== null && !menuRef.current.contains(target as Node);
@@ -179,15 +179,21 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
         e.preventDefault();
         onClose();
         break;
-      case "ArrowRight":
       case "ArrowDown":
         e.preventDefault();
         setFocused((i) => (i + 1) % MENU_ITEMS.length);
         break;
-      case "ArrowLeft":
       case "ArrowUp":
         e.preventDefault();
         setFocused((i) => (i - 1 + MENU_ITEMS.length) % MENU_ITEMS.length);
+        break;
+      case "Home":
+        e.preventDefault();
+        setFocused(0);
+        break;
+      case "End":
+        e.preventDefault();
+        setFocused(MENU_ITEMS.length - 1);
         break;
       case " ":
       case "Enter":
@@ -209,9 +215,6 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
 
   return (
     <>
-      {/* 透明 backdrop：菜单打开期间接管菜单外的全部窗口交互，
-          任意按下/右键都关闭菜单（系统下拉菜单语义）。z-index 低于菜单，
-          不带 data-tauri-drag-region，不会触发 drag.js 的窗口拖动。 */}
       <div
         className="character-menu-backdrop"
         onMouseDown={onClose}
@@ -225,38 +228,44 @@ export function CharacterMenu({ x, y, onSelect, onClose }: CharacterMenuProps) {
         className="character-menu"
         role="menu"
         tabIndex={-1}
-        style={{ left: pos.x, top: pos.y, width, height }}
+        style={{ left: pos.x, top: pos.y, width }}
         aria-activedescendant={`menu-${MENU_ITEMS[focused].id}`}
         onKeyDown={handleKeyDown}
         onContextMenu={(e) => e.preventDefault()}
       >
-        <span className="character-menu__label" aria-hidden>
-          {t(MENU_ITEMS[focused].labelKey)}
-        </span>
         {MENU_ITEMS.map((item, index) => (
-          <button
-            key={item.id}
-            id={`menu-${item.id}`}
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            aria-label={t(item.labelKey)}
-            className={`character-menu__item${focused === index ? " character-menu__item--focused" : ""}`}
-            style={radialPosition(index, MENU_ITEMS.length)}
-            onMouseEnter={() => setFocused(index)}
-            onClick={() => activate(item)}
-          >
-            <svg
-              width="23"
-              height="23"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              aria-hidden
+          <Fragment key={item.id}>
+            {item.dividerBefore ? (
+              <div className="character-menu__divider" role="separator" />
+            ) : null}
+            <button
+              id={`menu-${item.id}`}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className={`character-menu__item${focused === index ? " character-menu__item--focused" : ""}`}
+              onMouseEnter={() => setFocused(index)}
+              onClick={() => activate(item)}
             >
-              <path d={item.icon} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
+              <svg
+                className="character-menu__icon"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                aria-hidden
+              >
+                <path
+                  d={item.icon}
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span className="character-menu__text">{t(item.labelKey)}</span>
+            </button>
+          </Fragment>
         ))}
       </div>
     </>

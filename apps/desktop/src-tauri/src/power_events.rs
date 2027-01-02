@@ -20,6 +20,22 @@ pub struct SystemLifecyclePayload {
     pub ts_ms: i64,
 }
 
+/// 跨平台主屏息屏状态采样（阶段 I2：辅助重置连续屏幕工作时长）。
+#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenStatusSample {
+    /// 主显示器是否已息屏/睡眠
+    pub screen_asleep: Option<bool>,
+}
+
+#[tauri::command]
+pub fn sample_screen_status(window: tauri::Window) -> ScreenStatusSample {
+    if window.label() != "character" {
+        return ScreenStatusSample::default();
+    }
+    read_screen_status()
+}
+
 fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -271,3 +287,32 @@ pub fn start_monitor(app: AppHandle) {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn start_monitor(_app: AppHandle) {}
+
+#[cfg(target_os = "macos")]
+fn read_screen_status() -> ScreenStatusSample {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayIsAsleep(display: u32) -> u32;
+    }
+
+    ScreenStatusSample {
+        screen_asleep: Some(unsafe { CGDisplayIsAsleep(CGMainDisplayID()) } != 0),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_screen_status() -> ScreenStatusSample {
+    ScreenStatusSample::default()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_screen_status_reads_safely() {
+        let sample = read_screen_status();
+        assert!(sample.screen_asleep.is_some());
+    }
+}

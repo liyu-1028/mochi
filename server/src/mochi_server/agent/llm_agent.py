@@ -87,14 +87,24 @@ _EMOTION_INTENSITY = 0.75
 #: 配套前端气泡正文最大高度（styles.css .bubble__body）。
 #: cue 标记不受影响——解析器照常喂入，尾部动作标记照常触发。
 DEFAULT_MAX_REPLY_CHARS = 200
+#: 触发硬截断后允许继续吸收尾部 [[cue:...]] 的最大溢出冗余字符数，超出则立刻止损停流
+_TRUNCATE_DRAIN_GRACE_CHARS = 80
 
 
 def reply_length_requirement(cap: int) -> str:
-    """system prompt 中的回复长度硬性要求片段（run() 与测试共用事实源）。"""
-    return (
-        f"\n\n[回复长度硬性要求] 单次回复不超过 {cap} 个字符。"
-        "超出部分会被系统丢弃；请把内容精炼在限额内，宁可短小完整，不要长篇大论。"
-    )
+    """system prompt 中的回复长度硬性要求片段（run() 与测试共用事实源）。
+
+    按用户设置的 max_reply_chars 动态给出「上限 + 80% 安全目标 + 句数节奏」，
+    并置于 system prompt 最末尾（记忆段落之后），让大小模型在限额内自然讲完完整一句。
+    """
+    safe_target = max(30, int(cap * 0.8))
+    if cap <= 120:
+        pacing = f"请严格控制在 {safe_target} 字以内（最多 1~2 句完整的话，不要分段，说完即止）。"
+    elif cap <= 250:
+        pacing = f"请尽量控制在 {safe_target} 字以内（2~3 句完整的话，精炼自然）。"
+    else:
+        pacing = f"请控制在 {cap} 个字符以内，内容完整精炼。"
+    return f"\n\n[回复长度硬性限制] 你的整条回复绝对不能超过 {cap} 个字符。{pacing}"
 
 
 def _capped_slice(cap: int, emitted: int, delta: str) -> str:
@@ -122,6 +132,17 @@ def _sanitize_body_field(value: str, limit: int = 60) -> str:
     no_ctrl = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in value)
     collapsed = " ".join(no_ctrl.split())
     return collapsed if len(collapsed) <= limit else collapsed[:limit] + "…"
+
+
+def _trim_proactive_history(history: list[ChatMessage], limit: int = 6) -> list[ChatMessage]:
+    """主动开口的历史裁剪：折叠连续无回应的 assistant 独白，防小模型陷入自我复读雪球。"""
+    compacted: list[ChatMessage] = []
+    for msg in history:
+        if msg["role"] == "assistant" and compacted and compacted[-1]["role"] == "assistant":
+            compacted[-1] = msg
+        else:
+            compacted.append(msg)
+    return compacted[-limit:]
 
 
 def format_body_state_prompt(body: BodyStateSnapshot | None) -> str:
@@ -154,6 +175,12 @@ def format_body_state_prompt(body: BodyStateSnapshot | None) -> str:
         offline_summary = _sanitize_body_field(body.offline_summary, 120)
         if offline_summary:
             lines.append(f"- 你离线期间的小经历（若对方寒暄可顺口提及）：{offline_summary}")
+    if body.user_work_summary:
+        user_work_summary = _sanitize_body_field(body.user_work_summary, 140)
+        if user_work_summary:
+            lines.append(
+                f"- 你顺眼留意到的对方当下状态（聊到相关话题时可自然关心，不必生硬复读）：{user_work_summary}"
+            )
     if body.refusing == "annoyed":
         lines.append("- 状态提示：你刚刚被频繁打扰有点赌气，回复可略带小脾气但仍保持可爱克制。")
     elif body.refusing == "tired":
@@ -262,15 +289,16 @@ class LLMAgentService(AgentService):
         # 多轮拼装（6.2）+ 上下文预算（4.4）：system + 预算内历史 + 本轮 user；
         # 超限自动截断并注入省略标记，长对话不报错、对用户无感
         history = await self._load_history(ctx.session_id)
+        if proactive:
+            history = _trim_proactive_history(history)
         effective_system = self._system_prompt
         if ctx.body_state is not None:
             effective_system += format_body_state_prompt(ctx.body_state)
         if proactive:
-            # M-D：触发上下文由引擎生成（不落盘），模型以「主动关心/提醒」
-            # 姿态回复，不假装在回答用户问题
+            # M-D：触发上下文由引擎生成（不落盘），以正向简短指令引导自然开口，避免小模型复读指令
             effective_system += (
-                "\n\n（当前是你主动开口的时刻：下面这条消息是系统触发的关心/提醒"
-                "上下文，不是用户发言。请用符合你性格的方式自然地说出来。）"
+                "\n\n（当前是你主动向用户开口的时刻：下面这条背景信息仅供你了解情况，不是用户发言。"
+                "请你作为 Mochi、用第一人称「我」直接说 1 句简短自然、像朋友般的中文（20~45 字）。）"
             )
         if self._tools is not None and self._tools.list_specs():
             effective_system += _TOOL_NUDGE
@@ -279,22 +307,23 @@ class LLMAgentService(AgentService):
             effective_system += cue_prompt_section(skin)
             if not proactive:
                 effective_system += POSE_PROMPT
-        # 回复长度硬性要求（2026-09-28 用户可配）：同步告知模型真实上限，
-        # 否则模型会自行宣称/按其它长度标准作答（实测：被 200 截断却自称 300~500 字）
-        effective_system += reply_length_requirement(self._max_reply_chars)
+        length_req = reply_length_requirement(self._max_reply_chars)
         # 用户背景不依赖关键词命中；按当前窗口预留最多 1/3 可用预算，
         # 字符数按每字符至多一个 token 保守限制，余量留给历史与回复。
         # proactive 的 ctx.text 是系统触发指令，继续跳过记忆检索。
         if self._memory is not None and not proactive:
             memory_budget = (
                 compute_budget(
-                    effective_system, ctx.text, context_window=self._context_window
+                    effective_system + length_req, ctx.text, context_window=self._context_window
                 ).available
                 // 3
             )
             effective_system += await self._memory.recall_for_prompt(
                 ctx.text, max_chars=memory_budget
             )
+        # 回复长度硬性限制（用户可配 max_reply_chars）固定置底于 system prompt 最末尾，
+        # 利用最近因效应显著提升模型对字数上限的遵循度，避免说完一半被截断
+        effective_system += length_req
         messages, budget, dropped = build_context_messages(
             effective_system, history, ctx.text, context_window=self._context_window
         )
@@ -311,6 +340,7 @@ class LLMAgentService(AgentService):
         # 回复长度封顶（[agent].max_reply_chars）：emitted=已放行字符数，truncated=是否丢弃过文本
         reply_cap = self._max_reply_chars
         emitted_chars = 0
+        discarded_chars = 0
         reply_truncated = False
         cue_source = "proactive" if proactive else "reply"
         cue_parser = (
@@ -384,6 +414,7 @@ class LLMAgentService(AgentService):
                     if not is_llm_chunk(payload):
                         continue
                     chunk: AIMessageChunk = payload[0]
+                    stop_stream = False
                     for kind, delta in _deltas_from_chunk(chunk):
                         if kind == "thinking":
                             if not thinking_closed:
@@ -408,7 +439,10 @@ class LLMAgentService(AgentService):
                                 # cue 路径关闭：原始增量直发（M-B 行为，长度封顶）
                                 piece = _capped_slice(reply_cap, emitted_chars, delta)
                                 emitted_chars += len(piece)
-                                reply_truncated = reply_truncated or len(piece) < len(delta)
+                                overflow = len(delta) - len(piece)
+                                if overflow > 0:
+                                    reply_truncated = True
+                                    discarded_chars += overflow
                                 if piece:
                                     parts.append(piece)
                                     yield (
@@ -420,6 +454,9 @@ class LLMAgentService(AgentService):
                                             source=ctx.source,
                                         ),
                                     )
+                                if discarded_chars > _TRUNCATE_DRAIN_GRACE_CHARS:
+                                    stop_stream = True
+                                    break
                             else:
                                 # cue 路径（M-C）：增量经标记解析器清洗——
                                 # 文本增量只含清洗后文本（标记不进气泡/TTS/落盘）；
@@ -428,9 +465,10 @@ class LLMAgentService(AgentService):
                                     if out.kind == "text":
                                         piece = _capped_slice(reply_cap, emitted_chars, out.text)
                                         emitted_chars += len(piece)
-                                        reply_truncated = reply_truncated or len(piece) < len(
-                                            out.text
-                                        )
+                                        overflow = len(out.text) - len(piece)
+                                        if overflow > 0:
+                                            reply_truncated = True
+                                            discarded_chars += overflow
                                         if piece:
                                             parts.append(piece)
                                             yield (
@@ -449,6 +487,11 @@ class LLMAgentService(AgentService):
                                     else:
                                         cue_emitted = True
                                         yield "character.cue", out.cue
+                                if discarded_chars > _TRUNCATE_DRAIN_GRACE_CHARS:
+                                    stop_stream = True
+                                    break
+                    if stop_stream:
+                        break
                 if pending_call_id is None:
                     break  # 真完成（或本轮流内已闭合确认）
                 # 挂起：等用户裁决。cancel → CancelledError 经 await 自然传播；

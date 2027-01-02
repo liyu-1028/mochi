@@ -446,8 +446,12 @@ def create_app(
                         if coordinator is not None:
                             await coordinator.handle_signal(payload)
                         elif (
-                            payload.kind in ("reunion", "focus_guard") and resolved_cfg is not None
+                            payload.kind
+                            in ("reunion", "work_care", "focus_guard", "intent_response")
+                            and resolved_cfg is not None
                         ):
+                            if payload.kind == "intent_response" and reunion_coordinator is None:
+                                continue
                             if reunion_coordinator is None:
                                 reunion_engine = AttentionEngine(
                                     settings_from_config(resolved_cfg.attention),
@@ -459,9 +463,14 @@ def create_app(
                                     ws.send_json,
                                     store=app.state.store,
                                     session_id=session_id_param,
-                                    ask_expiry_checker=False,
+                                    ask_expiry_checker=True,
                                     llm_available=llm_ready_fn,
                                 )
+                                manager.attach_coordinator(reunion_coordinator)
+                                if pump_task is None:
+                                    pump_task = asyncio.create_task(
+                                        start_pump_loop(reunion_coordinator)
+                                    )
                             await reunion_coordinator.handle_signal(payload)
                     except ValidationError:
                         logger.warning("命令负载校验失败：%s %s", msg_type, frame.get("data"))
