@@ -159,7 +159,8 @@ async def test_manual_memory_api_persists_and_is_used_after_restart():
         }
         store = SessionStore()
         try:
-            mm = MemoryManager(store, auto_extract=False)
+            mm = restarted.app.state.memory_service
+            mm.set_auto_extract(False)
             agent, model = _recording_agent(store, mm)
             await _collect_events(agent, _ctx(text="你知道我的哪些信息？"))
             assert "回答要活泼幽默" in model.received[0][0].content

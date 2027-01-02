@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..events import CamelModel
+from ..memory import AgnoMemoryService
 from ..store import SessionStore
 from .security import localhost_only
 
@@ -47,7 +48,10 @@ class MemoryCreateBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _store(request: Request) -> SessionStore:
+def _memory_backend(request: Request) -> AgnoMemoryService | SessionStore:
+    service = getattr(request.app.state, "memory_service", None)
+    if service is not None:
+        return service
     store = getattr(request.app.state, "store", None)
     if store is None:
         raise HTTPException(status_code=503, detail="记忆服务未就绪")
@@ -62,7 +66,7 @@ def _store(request: Request) -> SessionStore:
 @router.get("")
 async def list_memories(request: Request, category: str | None = None) -> list[dict]:
     """全部记忆（创建倒序）；可选 ?category=fact|preference 过滤。"""
-    return await _store(request).list_memories(category=category)
+    return await _memory_backend(request).list_memories(category=category)
 
 
 @router.post("", status_code=201)
@@ -72,13 +76,13 @@ async def create_memory(request: Request, body: MemoryCreateBody) -> dict:
 
     memory_id = f"mem-{uuid.uuid4().hex[:12]}"
     cat = body.category if body.category in ("fact", "preference") else "fact"
-    return await _store(request).add_memory(memory_id, cat, body.content, source="manual")
+    return await _memory_backend(request).add_memory(memory_id, cat, body.content, source="manual")
 
 
 @router.put("/{memory_id}")
 async def update_memory(memory_id: str, body: MemoryUpdateBody, request: Request) -> dict:
     """编辑记忆内容。"""
-    result = await _store(request).update_memory(memory_id, body.content)
+    result = await _memory_backend(request).update_memory(memory_id, body.content)
     if result is None:
         raise HTTPException(status_code=404, detail="记忆不存在")
     return result
@@ -87,7 +91,7 @@ async def update_memory(memory_id: str, body: MemoryUpdateBody, request: Request
 @router.delete("/{memory_id}", status_code=204)
 async def delete_memory(memory_id: str, request: Request) -> None:
     """删除单条记忆。"""
-    deleted = await _store(request).delete_memory(memory_id)
+    deleted = await _memory_backend(request).delete_memory(memory_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="记忆不存在")
     logger.info("删除记忆：%s", memory_id)
@@ -96,5 +100,5 @@ async def delete_memory(memory_id: str, request: Request) -> None:
 @router.delete("", status_code=204)
 async def clear_all_memories(request: Request) -> None:
     """清空全部记忆。"""
-    count = await _store(request).clear_all_memories()
+    count = await _memory_backend(request).clear_all_memories()
     logger.info("清空全部记忆：%d 条", count)

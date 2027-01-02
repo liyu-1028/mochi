@@ -29,6 +29,7 @@ from .agent import RunManager
 from .agent.ollama_probe import probe_ollama
 from .agent.registry import AgentFactory
 from .agent.service import AgentService
+from .agno_store import LazyAgnoDb
 from .api import (
     asr_router,
     config_router,
@@ -77,6 +78,7 @@ from .events import (
     make_frame,
 )
 from .langgraph_checkpoints import build_checkpointer
+from .memory import AgnoMemoryService
 from .motion.library import MotionLibrary
 from .paths import get_config_path
 from .runtime import remove_runtime_file, resolve_port, write_runtime_file
@@ -184,11 +186,14 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # checkpoint（ADR-0008 D4）：独立连接独立文件，装配见 langgraph_checkpoints
         ckpt_conn, saver = await build_checkpointer()
         app.state.checkpoint_conn = ckpt_conn
+        if app.state.memory_service is not None:
+            app.state.memory_service.set_auto_extract(config.memory.auto_extract)
         app.state.registry = AgentFactory(
             config,
             KeyStore(),
             store=app.state.store,
             checkpointer=saver,
+            memory_service=app.state.memory_service,
             config_path=get_config_path(),  # 工具白名单落盘目标（6.5）
             skin_registry=app.state.skin_registry,
             motion_library=app.state.motion_library,
@@ -210,6 +215,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logger.warning("写回默认 Live2D 装扮失败，仅本次内存生效：%s", exc)
         registry.update_config(config)
         logger.info("不可用的装扮 %s 已切换为默认 Live2D 角色", active_skin)
+    # 幂等迁移旧 mochi.db 的 memories 表至 Agno SqliteDb（零丢失）
+    memory_service = getattr(app.state, "memory_service", None)
+    if memory_service is not None:
+        await memory_service.migrate_legacy_memories(getattr(app.state, "store", None))
     # 端口发现（M1-S0）：uvicorn 的端口经 MOCHI_SIDECAR_PORT 约定，就绪即写。
     # 注：lifespan 先于 socket 监听执行，前端连接由重连机制兜住毫秒级窗口。
     write_runtime_file(resolve_port())
@@ -219,6 +228,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     ckpt_conn = getattr(app.state, "checkpoint_conn", None)
     if ckpt_conn is not None:
         await ckpt_conn.close()
+    # 关闭 Agno SQLite 连接池
+    agno_db = getattr(app.state, "agno_db", None)
+    if agno_db is not None:
+        agno_db.close()
     # 关闭会话库连接（测试用 TestClient 同样走此路径）
     store = getattr(app.state, "store", None)
     if store is not None:
@@ -253,6 +266,12 @@ def create_app(
     app.state.config_injected = config is not None
     # 会话持久化（M1-S1）：全局共享一个 SessionStore，Agent 与 REST 路由同源
     app.state.store = SessionStore()
+    # Agno 专用库与记忆服务（懒打开：模块导入期不做文件 I/O）
+    app.state.agno_db = LazyAgnoDb()
+    app.state.memory_service = AgnoMemoryService(
+        app.state.agno_db,
+        auto_extract=config.memory.auto_extract if config is not None else True,
+    )
     app.state.config_path = get_config_path()
     # 皮肤注册表（M1-S1）：用户皮肤资源经 /user-skins 路由分发，base URL 带端口；
     # 同时作为 AgentFactory 的能力注入来源（G2 提示词按皮肤可演动作收窄）
@@ -263,6 +282,7 @@ def create_app(
             config,
             key_store,
             store=app.state.store,
+            memory_service=app.state.memory_service,
             config_path=app.state.config_path,
             skin_registry=app.state.skin_registry,
             motion_library=app.state.motion_library,

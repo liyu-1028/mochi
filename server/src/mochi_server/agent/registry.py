@@ -25,7 +25,7 @@ from ..config import (
     save_config,
 )
 from ..events import SEMANTIC_ACTIONS
-from ..memory import MemoryManager
+from ..memory import AgnoMemoryService, MemoryManager
 from ..model_runtime import ModelRuntime
 from ..motion.library import MotionLibrary
 from ..persona import build_system_prompt
@@ -52,6 +52,7 @@ class AgentFactory:
         store: SessionStore | None = None,
         *,
         checkpointer: BaseCheckpointSaver | None = None,
+        memory_service: AgnoMemoryService | None = None,
         config_path: Path | None = None,
         skin_registry: SkinRegistry | None = None,
         motion_library: MotionLibrary | None = None,
@@ -60,10 +61,14 @@ class AgentFactory:
         self._key_store = key_store or KeyStore()
         self._model_runtime = ModelRuntime(config, self._key_store)
         self._store = store  # 会话持久化（M1-S1）；None 时 Agent 保持单轮行为
-        self._memory = (
-            MemoryManager(store, auto_extract=config.memory.auto_extract)
-            if store is not None
-            else None
+        self._memory: AgnoMemoryService | MemoryManager | None = (
+            memory_service
+            if memory_service is not None
+            else (
+                MemoryManager(store, auto_extract=config.memory.auto_extract)
+                if store is not None
+                else None
+            )
         )
         # 工具注册表（M1-S4，6.5）：进程级共享；任务 9 挂内置工具
         self._tools = ToolRegistry()
@@ -121,6 +126,8 @@ class AgentFactory:
         """整包替换配置并使适配器缓存失效（下一回合即用新配置）。"""
         self._config = config
         self._model_runtime.update_config(config)
+        if isinstance(self._memory, AgnoMemoryService):
+            self._memory.set_auto_extract(config.memory.auto_extract)
         self._version += 1
         self._agent_cache = None
 
