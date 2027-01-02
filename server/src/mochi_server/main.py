@@ -211,10 +211,6 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logger.warning("写回默认 Live2D 装扮失败，仅本次内存生效：%s", exc)
         registry.update_config(config)
         logger.info("不可用的装扮 %s 已切换为默认 Live2D 角色", active_skin)
-    # 幂等迁移旧 mochi.db 的 memories 表至 Agno SqliteDb（零丢失）
-    memory_service = getattr(app.state, "memory_service", None)
-    if memory_service is not None:
-        await memory_service.migrate_legacy_memories(getattr(app.state, "store", None))
     # 端口发现（M1-S0）：uvicorn 的端口经 MOCHI_SIDECAR_PORT 约定，就绪即写。
     # 注：lifespan 先于 socket 监听执行，前端连接由重连机制兜住毫秒级窗口。
     write_runtime_file(resolve_port())
@@ -491,14 +487,13 @@ def create_app(
                         logger.warning("命令缺少 data：%s", msg_type)
 
                 elif msg_type == "tool.confirm":
-                    # 危险工具确认（6.5，M1-S4）：唤醒挂起中的回合。
-                    # agent_source 可能是实例（显式注入）或零参可调用（registry 热切换）
+                    # 危险工具确认（6.5）：经 RunManager 投递给发起该 run_id 的 Agent 实例，
+                    # 避免等待确认期间保存配置导致热重载后确认落空。
                     if not handshaken:
                         continue
                     try:
                         payload = ToolConfirmData.model_validate(frame["data"])
-                        agent = agent_source() if callable(agent_source) else agent_source
-                        accepted = await agent.confirm(
+                        accepted = await manager.confirm_tool(
                             payload.run_id,
                             payload.tool_call_id,
                             payload.decision,
@@ -506,8 +501,7 @@ def create_app(
                         )
                         if not accepted:
                             logger.warning(
-                                "确认不匹配等待中的调用或当前 Agent 不支持确认（%s），忽略：run=%s tc=%s",
-                                type(agent).__name__,
+                                "确认不匹配等待中的调用或回合已结束，忽略：run=%s tc=%s",
                                 payload.run_id,
                                 payload.tool_call_id,
                             )

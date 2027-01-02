@@ -81,6 +81,8 @@ class RunManager:
         self._agent_source = agent if callable(agent) else lambda: agent
         self._send = send_frame
         self._runs: dict[str, asyncio.Task[None]] = {}
+        # run_id → 发起该回合的 AgentService 实例（防配置热更新重建缓存后 tool.confirm 落空）
+        self._run_agents: dict[str, AgentService] = {}
         # 被 interrupt（而非 cancel）终止的 runId：CancelledError 无负载，
         # 经此集合把「打断播报」的语义传递到 run.finished 的 reason
         self._interrupted: set[str] = set()
@@ -169,6 +171,20 @@ class RunManager:
         if task and not task.done():
             task.cancel()
 
+    async def confirm_tool(
+        self,
+        run_id: str,
+        tool_call_id: str,
+        decision: str,
+        *,
+        remember: bool = False,
+    ) -> bool:
+        """将 tool.confirm 精准投递给发起该 run_id 的 AgentService 实例。"""
+        agent = self._run_agents.get(run_id)
+        if agent is None:
+            return False
+        return await agent.confirm(run_id, tool_call_id, decision, remember=remember)
+
     async def close(self) -> None:
         """连接关闭后终止生成与后台任务，不让旧会话继续占用模型。"""
         self._coordinator = None
@@ -180,6 +196,7 @@ class RunManager:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._runs.clear()
+        self._run_agents.clear()
         self._attention_tasks.clear()
         self._interrupted.clear()
         self._cancel_error_recovery()
@@ -266,6 +283,7 @@ class RunManager:
         try:
             # 解析在 try 内：构造期错误（缺 Key、未实现的 provider）也走 run.error
             agent = self._agent_source()
+            self._run_agents[ctx.run_id] = agent
             async for event_type, payload in agent.run(ctx):
                 self._sniff_tool_event(event_type, payload, tool_timings)
                 await self._send(make_frame(event_type, payload, _now_ms()))
@@ -316,4 +334,5 @@ class RunManager:
         if isinstance(data, ProactiveStart):
             self._notify_attention(lambda c: c.on_run_finished(reason))  # type: ignore[attr-defined]
         self._runs.pop(data.run_id, None)
+        self._run_agents.pop(data.run_id, None)
         self._interrupted.discard(data.run_id)

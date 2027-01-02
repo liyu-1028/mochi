@@ -1,4 +1,4 @@
-"""AgnoMemoryService 单元测试（阶段 A2）：冲突覆盖更新、去重、小模型对账、老库迁移与 CRUD。"""
+"""AgnoMemoryService 单元测试：冲突覆盖更新、去重、小模型对账、检索与 CRUD。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from agno.db.schemas import UserMemory
 
 from mochi_server.agno_store import LazyAgnoDb
 from mochi_server.memory.agno_memory import AgnoMemoryService, _is_tiny_local_model
-from mochi_server.store import SessionStore
 
 
 class _ScriptedJsonModel:
@@ -231,27 +230,93 @@ async def test_daily_auto_limit_and_auto_extract_switch(agno_db: LazyAgnoDb) -> 
 
 
 # ---------------------------------------------------------------------------
-# 老库无损幂等迁移
+# P1-3 / P0-1 / CJK+英文检索 回归测试
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_migrate_legacy_memories_is_idempotent(tmp_path: Path, agno_db: LazyAgnoDb) -> None:
-    legacy_store = SessionStore(db_path=tmp_path / "mochi.db")
-    await legacy_store.add_memory("mem-old-1", "fact", "用户叫李鱼", source="manual")
-    await legacy_store.add_memory("mem-old-2", "preference", "喜欢简洁直接的回答", source="auto")
-
+async def test_tiny_model_update_omitting_category_preserves_existing_preference(
+    agno_db: LazyAgnoDb,
+) -> None:
+    """P1-3：小模型 JSON 对账 update 缺省或传非法 category 时，必须保留原 preference 分类。"""
     svc = AgnoMemoryService(agno_db)
-    count1 = await svc.migrate_legacy_memories(legacy_store)
-    assert count1 == 2
-    # 重复执行幂等，不产生重复条
-    count2 = await svc.migrate_legacy_memories(legacy_store)
-    assert count2 == 0
+    pref = await svc.add_memory("m-pref", "preference", "用户喜欢喝冰美式", source="manual")
 
-    migrated = await svc.list_memories()
-    assert len(migrated) == 2
-    by_id = {m["id"]: m for m in migrated}
-    assert by_id["mem-old-1"]["content"] == "用户叫李鱼"
-    assert by_id["mem-old-1"]["source"] == "manual"
-    assert by_id["mem-old-2"]["category"] == "preference"
-    await legacy_store.close()
+    # 省略 category
+    model1 = _ScriptedJsonModel(
+        [json.dumps([{"action": "update", "id": pref["id"], "content": "用户喜欢喝燕麦拿铁"}])]
+    )
+    assert await svc.extract_and_store(model1, "我现在改喝燕麦拿铁了", preset_id="ollama") == 1
+    after1 = await svc.list_memories()
+    assert len(after1) == 1
+    assert after1[0]["content"] == "用户喜欢喝燕麦拿铁"
+    assert after1[0]["category"] == "preference"
+
+    # 传入非法 category 时同样保留原分类，不静默改成 fact
+    model2 = _ScriptedJsonModel(
+        [
+            json.dumps(
+                [
+                    {
+                        "action": "update",
+                        "id": pref["id"],
+                        "category": "invalid_cat",
+                        "content": "用户最喜欢喝手冲咖啡",
+                    }
+                ]
+            )
+        ]
+    )
+    assert await svc.extract_and_store(model2, "其实最爱手冲", preset_id="ollama") == 1
+    after2 = await svc.list_memories()
+    assert after2[0]["content"] == "用户最喜欢喝手冲咖啡"
+    assert after2[0]["category"] == "preference"
+
+
+@pytest.mark.asyncio
+async def test_search_memories_cjk_english_and_ranking(agno_db: LazyAgnoDb) -> None:
+    svc = AgnoMemoryService(agno_db)
+    await svc.add_memory("m1", "fact", "用户是 Python 和 Rust 后端工程师", source="manual")
+    await svc.add_memory("m2", "preference", "用户周末喜欢在公园慢跑", source="auto")
+    await svc.add_memory("m3", "fact", "用户养了一只橘猫叫团子", source="auto")
+
+    # 英文大小写不敏感检索
+    py_hits = await svc.search_memories("帮我写一段 python 异步脚本")
+    assert py_hits and py_hits[0]["id"] == "m1"
+
+    # 中文 CJK 2-gram 检索
+    cat_hits = await svc.search_memories("我家橘猫今天很乖")
+    assert cat_hits and cat_hits[0]["id"] == "m3"
+
+    # 空查询返回空列表；limit 生效
+    assert await svc.search_memories("   ") == []
+    limited = await svc.search_memories("用户", limit=2)
+    assert len(limited) == 2
+
+
+@pytest.mark.asyncio
+async def test_deleted_and_cleared_memories_stay_deleted_after_restart(tmp_path: Path) -> None:
+    """P0-1：删除或清空的记忆在重启新实例后绝不复活，且无旧库迁移接口残留。"""
+    db_path = tmp_path / "fresh-agno.db"
+    assert not hasattr(AgnoMemoryService, "migrate_legacy_memories")
+
+    handle1 = LazyAgnoDb(db_path=db_path)
+    svc1 = AgnoMemoryService(handle1)
+    m1 = await svc1.add_memory("mem-keep", "fact", "用户叫李鱼", source="manual")
+    m2 = await svc1.add_memory("mem-del", "preference", "喜欢简洁回复", source="auto")
+    assert await svc1.delete_memory(m2["id"]) is True
+    handle1.close()
+
+    # 模拟进程重启重新挂载同一库
+    handle2 = LazyAgnoDb(db_path=db_path)
+    svc2 = AgnoMemoryService(handle2)
+    reloaded = await svc2.list_memories()
+    assert [m["id"] for m in reloaded] == [m1["id"]]
+
+    assert await svc2.clear_all_memories() == 1
+    handle2.close()
+
+    handle3 = LazyAgnoDb(db_path=db_path)
+    svc3 = AgnoMemoryService(handle3)
+    assert await svc3.list_memories() == []
+    handle3.close()

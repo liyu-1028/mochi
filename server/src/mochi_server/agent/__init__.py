@@ -4,7 +4,7 @@ from .agno_agent import AgnoAgentService
 from .echo_agent import EchoAgentService
 from .errors import AgentError
 from .ollama_probe import OllamaProbeResult, probe_ollama
-from .prompt_builder import _trim_proactive_history, format_body_state_prompt
+from .prompt_builder import format_body_state_prompt
 from .registry import AgentFactory, ProviderRegistry
 from .reply_capper import DEFAULT_MAX_REPLY_CHARS, reply_length_requirement
 from .run_manager import RunManager
@@ -37,7 +37,6 @@ __all__ = [
     "ToolRegistry",
     "ToolRegistryError",
     "ToolSpec",
-    "_trim_proactive_history",
     "format_body_state_prompt",
     "probe_ollama",
     "register_builtin_tools",

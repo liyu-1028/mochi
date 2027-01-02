@@ -123,7 +123,7 @@ pub fn build_diagnostic_zip(
 
     // 5) storage.json：库文件大小（不含内容）
     let mut storage = serde_json::Map::new();
-    for name in ["mochi.db", "mochi-checkpoints.db"] {
+    for name in ["mochi.db", "mochi-agno.db"] {
         if let Ok(meta) = fs::metadata(data_dir.join(name)) {
             storage.insert(name.to_string(), serde_json::json!(meta.len()));
         }

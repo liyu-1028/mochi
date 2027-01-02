@@ -12,7 +12,6 @@ from pydantic import BaseModel, Field
 
 from ..events import CamelModel
 from ..memory import AgnoMemoryService
-from ..store import SessionStore
 from .security import localhost_only
 
 logger = logging.getLogger(__name__)
@@ -48,14 +47,11 @@ class MemoryCreateBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _memory_backend(request: Request) -> AgnoMemoryService | SessionStore:
+def _memory_backend(request: Request) -> AgnoMemoryService:
     service = getattr(request.app.state, "memory_service", None)
-    if service is not None:
-        return service
-    store = getattr(request.app.state, "store", None)
-    if store is None:
+    if service is None:
         raise HTTPException(status_code=503, detail="记忆服务未就绪")
-    return store
+    return service
 
 
 # ---------------------------------------------------------------------------

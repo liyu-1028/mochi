@@ -474,3 +474,209 @@ async def test_model_error_translated_and_extra_tools_mounted() -> None:
     ]
     ends = [p for t, p in events if t == "tool.call.end"]
     assert len(ends) == 1 and ends[0].result == "pong:local"
+
+
+# ---------------------------------------------------------------------------
+# 5. OCR P1 / P2 专项回归测试
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_run_manager_confirm_tool_survives_agent_hot_reload(tmp_path: Path) -> None:
+    """P1-1：等待危险工具确认期间发生配置热重载重建 Agent 实例，confirm_tool 仍精准唤醒原回合。"""
+    from mochi_server.agent.run_manager import RunManager
+    from mochi_server.events import ChatSendData
+
+    policy = ToolPolicy(load=list, save=lambda _: None)
+    agno_db = LazyAgnoDb(db_path=tmp_path / "hot-reload-hitl.db")
+    model_v1 = ScriptedAgnoModel(
+        script=[
+            [
+                ModelResponse(
+                    tool_calls=[
+                        {
+                            "id": "tc-hot",
+                            "type": "function",
+                            "function": {"name": "demo_tool", "arguments": '{"text": "ok"}'},
+                        }
+                    ]
+                )
+            ],
+            [ModelResponse(content="热重载期间也顺利完成！")],
+        ]
+    )
+    agent_v1 = AgnoAgentService(
+        model_v1,
+        agno_db=agno_db,
+        tool_registry=_build_registry(dangerous=True),
+        tool_policy=policy,
+    )
+    agent_v2 = AgnoAgentService(
+        ScriptedAgnoModel(script=[[ModelResponse(content="unused")]]),
+        agno_db=agno_db,
+        tool_registry=_build_registry(dangerous=True),
+        tool_policy=policy,
+    )
+    current = {"agent": agent_v1}
+    frames: list[dict[str, Any]] = []
+    confirm_ready = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def _send(frame: dict[str, Any]) -> None:
+        frames.append(frame)
+        if frame.get("type") == "tool.call.start" and frame["data"].get("requiresConfirmation"):
+            confirm_ready.set()
+        if frame.get("type") == "run.finished":
+            finished.set()
+
+    manager = RunManager(lambda: current["agent"], _send)
+    await manager.start_run(ChatSendData(run_id="r-hot", session_id="s-hot", text="执行危险操作"))
+    await asyncio.wait_for(confirm_ready.wait(), timeout=2.0)
+
+    # 模拟用户在等待确认期间保存设置，AgentFactory 切换到全新实例
+    current["agent"] = agent_v2
+    assert agent_v2.has_pending("r-hot") is False
+
+    accepted = await manager.confirm_tool("r-hot", "tc-hot", "allow")
+    assert accepted is True
+    await asyncio.wait_for(finished.wait(), timeout=2.0)
+
+    end_frames = [f["data"] for f in frames if f.get("type") == "tool.call.end"]
+    assert len(end_frames) == 1
+    assert end_frames[0]["status"] == "success"
+    assert end_frames[0]["result"] == "RESULT:ok"
+    await manager.close()
+    agno_db.close()
+
+
+@pytest.mark.asyncio
+async def test_hitl_pause_with_unsupported_requirement_does_not_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-2：RunPaused 仅含非确认类暂停需求（needs_confirmation=False）时立即收口，绝不死循环。"""
+    from types import SimpleNamespace
+
+    from agno.agent import Agent
+    from agno.run.agent import RunEvent
+
+    continue_calls = {"count": 0}
+
+    async def _fake_arun(self, *args, **kwargs):
+        yield SimpleNamespace(
+            event=RunEvent.run_paused,
+            run_id="r-unsupported",
+            active_requirements=[SimpleNamespace(needs_confirmation=False)],
+            requirements=[],
+        )
+
+    async def _fake_acontinue(self, *args, **kwargs):
+        continue_calls["count"] += 1
+        if False:
+            yield  # pragma: no cover
+
+    monkeypatch.setattr(Agent, "arun", _fake_arun)
+    monkeypatch.setattr(Agent, "acontinue_run", _fake_acontinue)
+
+    agent = AgnoAgentService(ScriptedAgnoModel(script=[]))
+    events = [
+        ev
+        async for ev in agent.run(
+            AgentContext(run_id="r-unsupported", session_id="s", text="trigger")
+        )
+    ]
+    assert continue_calls["count"] == 0
+    assert events[-1][0] == "state.change" and events[-1][1].state == "idle"
+
+
+@pytest.mark.asyncio
+async def test_stop_stream_deterministically_acloses_upstream_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-2：触发截断停流时，上游 Agno 异步生成器必须被 contextlib.aclosing 确定性关闭。"""
+    from types import SimpleNamespace
+
+    from agno.agent import Agent
+    from agno.run.agent import RunEvent
+
+    stream_state = {"closed": False}
+
+    async def _fake_arun(self, *args, **kwargs):
+        try:
+            yield SimpleNamespace(event=RunEvent.run_content, content="第一句完整的话。")
+            for _ in range(30):
+                yield SimpleNamespace(event=RunEvent.run_content, content="溢出文本" * 10)
+        finally:
+            stream_state["closed"] = True
+
+    monkeypatch.setattr(Agent, "arun", _fake_arun)
+
+    agent = AgnoAgentService(ScriptedAgnoModel(script=[]), max_reply_chars=20)
+    events = [
+        ev async for ev in agent.run(AgentContext(run_id="r-close", session_id="s", text="hi"))
+    ]
+    assert stream_state["closed"] is True
+    text_end = next(p for t, p in events if t == "text.end")
+    assert text_end.full_text == "第一句完整的话。"
+
+
+@pytest.mark.asyncio
+async def test_missing_tool_call_id_shares_fallback_id_between_start_and_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-4：上游未提供 tool_call_id 时，tool.call.start 与 tool.call.end 必须复用同一兜底 ID。"""
+    from types import SimpleNamespace
+
+    from agno.agent import Agent
+    from agno.run.agent import RunEvent
+
+    async def _fake_arun(self, *args, **kwargs):
+        yield SimpleNamespace(
+            event=RunEvent.tool_call_started,
+            tool=SimpleNamespace(tool_call_id="", tool_name="demo_tool", tool_args={"text": "a"}),
+        )
+        yield SimpleNamespace(
+            event=RunEvent.tool_call_completed,
+            tool=SimpleNamespace(
+                tool_call_id="", tool_name="demo_tool", tool_call_error=False, result="OK:a"
+            ),
+        )
+        yield SimpleNamespace(
+            event=RunEvent.tool_call_started,
+            tool=SimpleNamespace(tool_call_id="", tool_name="fail_tool", tool_args={}),
+        )
+        yield SimpleNamespace(
+            event=RunEvent.tool_call_error,
+            tool=SimpleNamespace(tool_call_id="", tool_name="fail_tool", result="boom"),
+            error="boom",
+        )
+        yield SimpleNamespace(event=RunEvent.run_content, content="完成。")
+
+    monkeypatch.setattr(Agent, "arun", _fake_arun)
+
+    agent = AgnoAgentService(ScriptedAgnoModel(script=[]))
+    events = [
+        ev async for ev in agent.run(AgentContext(run_id="r-noid", session_id="s", text="hi"))
+    ]
+    starts = [p for t, p in events if t == "tool.call.start"]
+    ends = [p for t, p in events if t == "tool.call.end"]
+    assert len(starts) == 2 and len(ends) == 2
+    assert starts[0].tool_call_id.startswith("tc-")
+    assert starts[0].tool_call_id == ends[0].tool_call_id
+    assert starts[1].tool_call_id.startswith("tc-")
+    assert starts[1].tool_call_id == ends[1].tool_call_id
+    assert ends[1].status == "error"
+
+
+def test_sentence_reply_capper_preserves_boundary_on_isolated_trailing_quote_chunk() -> None:
+    """P2-3：句末标点后单独到达的收口引号 chunk（如「」」/「”」）不得把句末标记误翻成 False。"""
+    from mochi_server.agent.reply_capper import _SentenceReplyCapper
+
+    # cap=24 → tail_buffer=16 → direct_limit=8；7 字句末标点 + 1 字收口引号恰好踩在直通边界
+    capper = _SentenceReplyCapper(cap=24)
+    p1 = capper.feed("今天天气很好。")
+    p2 = capper.feed("」")
+    assert capper._ended_at_sentence is True
+    p3 = capper.feed("还有一段很长很长并且不会在上限内说完的半截话")
+    p4 = capper.flush()
+    assert "".join((p1, p2, p3, p4)) == "今天天气很好。」"
+    assert capper.needs_ellipsis is False

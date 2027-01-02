@@ -29,6 +29,7 @@ from mochi_server.agent.model_factory import (
     complete_text,
     ping_model,
     translate_model_error,
+    translate_run_error_event,
 )
 from mochi_server.agno_store import build_agno_db, close_agno_db
 from mochi_server.config import ResolvedModelTarget
@@ -283,6 +284,40 @@ async def test_complete_text_ping_and_emotion_with_agno_model() -> None:
     ok, msg = await ping_model(bad_model, model_name="demo")
     assert ok is False
     assert "API Key" in msg
+
+
+def test_translate_run_error_event_requires_http_status_context() -> None:
+    """P2-1：非 HTTP 状态语境的裸数字（如 request_id=req_401999、4290）不得被误判为鉴权/限流错误。"""
+    assert (
+        translate_run_error_event(
+            None, "upstream failed request_id=req_401999", model="m"
+        ).payload.code
+        == ErrorCode.INTERNAL
+    )
+    assert (
+        translate_run_error_event(None, "token count 4290 failed", model="m").payload.code
+        == ErrorCode.INTERNAL
+    )
+    assert (
+        translate_run_error_event(None, "trace_id=111399 failed", model="m").payload.code
+        == ErrorCode.INTERNAL
+    )
+    assert (
+        translate_run_error_event(None, "Error code: 401 - invalid token", model="m").payload.code
+        == ErrorCode.MODEL_AUTH
+    )
+    assert (
+        translate_run_error_event(None, "HTTP/1.1 429 Too Many Requests", model="m").payload.code
+        == ErrorCode.MODEL_RATE_LIMIT
+    )
+    assert (
+        translate_run_error_event(None, "status code: 503", model="m").payload.code
+        == ErrorCode.MODEL_UNAVAILABLE
+    )
+    assert (
+        translate_run_error_event(None, "error 1113 账户余额不足", model="m").payload.code
+        == ErrorCode.MODEL_QUOTA
+    )
 
 
 def test_agno_store_creates_db_and_disposes(tmp_path: Path) -> None:

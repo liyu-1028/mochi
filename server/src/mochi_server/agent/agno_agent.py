@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from collections import deque
@@ -83,6 +84,7 @@ logger = logging.getLogger(__name__)
 
 _EMOTION_INTENSITY = 0.75
 _DENIED_TOOL_MESSAGE = "用户拒绝了本次操作"
+_MAX_PAUSE_ROUNDS = 16
 
 
 @dataclass
@@ -296,11 +298,19 @@ class AgnoAgentService(AgentService):
 
         emitted_starts: set[str] = set()
         emitted_ends: set[str] = set()
+        fallback_tool_ids: dict[str, deque[str]] = {}
         stop_stream = False
+        pause_rounds = 0
 
         def _pop_execution(tool_name: str) -> ToolExecution | None:
             bucket = result_sink.get(tool_name)
             return bucket.popleft() if bucket else None
+
+        def _resolve_tool_end_id(tool_name: str, raw_id: str) -> str:
+            if raw_id:
+                return raw_id
+            bucket = fallback_tool_ids.get(tool_name)
+            return bucket.popleft() if bucket else f"tc-{uuid.uuid4().hex[:8]}"
 
         try:
             current_stream: AsyncIterator[Any] = agent.arun(
@@ -313,205 +323,230 @@ class AgnoAgentService(AgentService):
 
             while True:
                 paused_event: Any = None
-                async for ev in current_stream:
-                    ev_type = getattr(ev, "event", None)
+                stream_cm = (
+                    contextlib.aclosing(current_stream)
+                    if hasattr(current_stream, "aclose")
+                    else contextlib.nullcontext(current_stream)
+                )
+                async with stream_cm:
+                    async for ev in current_stream:
+                        ev_type = getattr(ev, "event", None)
 
-                    if ev_type == RunEvent.run_error or ev_type == "RunError":
-                        err_msg = str(getattr(ev, "content", None) or "模型调用失败")
-                        err_type = getattr(ev, "error_type", None)
-                        raise translate_run_error_event(
-                            str(err_type) if err_type is not None else None,
-                            err_msg,
-                            model=self._model_name,
-                            preset_id=self._preset_id,
-                        )
-
-                    if ev_type in (
-                        RunEvent.reasoning_content_delta,
-                        "ReasoningContentDelta",
-                    ):
-                        delta = getattr(ev, "reasoning_content", None) or ""
-                        if delta and not thinking_closed:
-                            yield (
-                                "thinking.delta",
-                                ThinkingDeltaData(
-                                    run_id=ctx.run_id, message_id=message_id, delta=delta
-                                ),
+                        if ev_type == RunEvent.run_error or ev_type == "RunError":
+                            err_msg = str(getattr(ev, "content", None) or "模型调用失败")
+                            err_type = getattr(ev, "error_type", None)
+                            raise translate_run_error_event(
+                                str(err_type) if err_type is not None else None,
+                                err_msg,
+                                model=self._model_name,
+                                preset_id=self._preset_id,
                             )
-                        continue
 
-                    if ev_type in (RunEvent.tool_call_started, "ToolCallStarted"):
-                        tool_exec = getattr(ev, "tool", None)
-                        if tool_exec is None:
-                            continue
-                        tc_id = str(getattr(tool_exec, "tool_call_id", "") or "")
-                        if tc_id and tc_id in emitted_starts:
-                            continue  # HITL 确认后 continue_run 重放，去重
-                        if tc_id:
-                            emitted_starts.add(tc_id)
-                        if not thinking_closed:
-                            thinking_closed = True
-                            yield (
-                                "thinking.end",
-                                ThinkingEndData(run_id=ctx.run_id, message_id=message_id),
-                            )
-                        yield "state.change", StateChangeData(state="working")
-                        yield (
-                            "tool.call.start",
-                            ToolCallStartData(
-                                run_id=ctx.run_id,
-                                tool_call_id=tc_id or f"tc-{uuid.uuid4().hex[:8]}",
-                                name=str(getattr(tool_exec, "tool_name", "")),
-                                args=dict(getattr(tool_exec, "tool_args", None) or {}),
-                                requires_confirmation=False,
-                            ),
-                        )
-                        continue
-
-                    if ev_type in (RunEvent.tool_call_completed, "ToolCallCompleted"):
-                        tool_exec = getattr(ev, "tool", None)
-                        if tool_exec is None:
-                            continue
-                        tc_id = str(getattr(tool_exec, "tool_call_id", "") or "")
-                        if tc_id and tc_id in emitted_ends:
-                            continue
-                        if tc_id:
-                            emitted_ends.add(tc_id)
-                        agno_failed = bool(getattr(tool_exec, "tool_call_error", False))
-                        tool_name = str(getattr(tool_exec, "tool_name", "") or "")
-                        recorded = None if agno_failed else _pop_execution(tool_name)
-                        failed = agno_failed or (recorded is not None and not recorded.ok)
-                        output_text = (
-                            recorded.output
-                            if recorded is not None
-                            else str(getattr(tool_exec, "result", "") or "")
-                        )
-                        yield (
-                            "tool.call.end",
-                            ToolCallEndData(
-                                run_id=ctx.run_id,
-                                tool_call_id=tc_id,
-                                status="error" if failed else "success",
-                                result=None if failed else output_text,
-                                error=(
-                                    ErrorPayload(
-                                        code=ErrorCode.TOOL_FAILED,
-                                        message=output_text or "工具执行失败",
-                                        retryable=True,
-                                    )
-                                    if failed
-                                    else None
-                                ),
-                            ),
-                        )
-                        continue
-
-                    if ev_type in (RunEvent.tool_call_error, "ToolCallError"):
-                        tool_exec = getattr(ev, "tool", None)
-                        tc_id = str(getattr(tool_exec, "tool_call_id", "") or "")
-                        if tc_id and tc_id in emitted_ends:
-                            continue
-                        if tc_id:
-                            emitted_ends.add(tc_id)
-                        err_text = str(
-                            getattr(ev, "error", None)
-                            or getattr(tool_exec, "result", None)
-                            or "工具执行失败"
-                        )
-                        yield (
-                            "tool.call.end",
-                            ToolCallEndData(
-                                run_id=ctx.run_id,
-                                tool_call_id=tc_id,
-                                status="error",
-                                result=None,
-                                error=ErrorPayload(
-                                    code=ErrorCode.TOOL_FAILED,
-                                    message=err_text,
-                                    retryable=True,
-                                ),
-                            ),
-                        )
-                        continue
-
-                    if ev_type in (RunEvent.run_paused, "RunPaused"):
-                        paused_event = ev
-                        continue
-
-                    if ev_type in (RunEvent.run_content, "RunContent"):
-                        # 思考增量（部分 provider 通过 RunContent.reasoning_content 发出）
-                        reasoning = getattr(ev, "reasoning_content", None) or ""
-                        if reasoning and not thinking_closed:
-                            yield (
-                                "thinking.delta",
-                                ThinkingDeltaData(
-                                    run_id=ctx.run_id, message_id=message_id, delta=reasoning
-                                ),
-                            )
-                        delta = getattr(ev, "content", None)
-                        if not isinstance(delta, str) or not delta:
-                            continue
-                        if not text_started:
-                            for event_type, event_payload in self._open_text_phase(
-                                ctx, message_id, thinking_closed
-                            ):
-                                if event_type == "thinking.end":
-                                    thinking_closed = True
-                                elif event_type == "text.start":
-                                    text_started = True
-                                yield event_type, event_payload
-                        if cue_parser is None:
-                            piece = capper.feed(delta)
-                            if piece:
-                                parts.append(piece)
+                        if ev_type in (
+                            RunEvent.reasoning_content_delta,
+                            "ReasoningContentDelta",
+                        ):
+                            delta = getattr(ev, "reasoning_content", None) or ""
+                            if delta and not thinking_closed:
                                 yield (
-                                    "text.delta",
-                                    TextDeltaData(
-                                        run_id=ctx.run_id,
-                                        message_id=message_id,
-                                        delta=piece,
-                                        source=ctx.source,
+                                    "thinking.delta",
+                                    ThinkingDeltaData(
+                                        run_id=ctx.run_id, message_id=message_id, delta=delta
                                     ),
                                 )
-                            if capper.discarded > _TRUNCATE_DRAIN_GRACE_CHARS:
-                                stop_stream = True
-                                break
-                        else:
-                            for out in cue_parser.feed(delta):
-                                if out.kind == "text":
-                                    piece = capper.feed(out.text)
-                                    if piece:
-                                        parts.append(piece)
-                                        yield (
-                                            "text.delta",
-                                            TextDeltaData(
-                                                run_id=ctx.run_id,
-                                                message_id=message_id,
-                                                delta=piece,
-                                                source=ctx.source,
-                                            ),
+                            continue
+
+                        if ev_type in (RunEvent.tool_call_started, "ToolCallStarted"):
+                            tool_exec = getattr(ev, "tool", None)
+                            if tool_exec is None:
+                                continue
+                            tool_name = str(getattr(tool_exec, "tool_name", "") or "")
+                            raw_tc_id = str(getattr(tool_exec, "tool_call_id", "") or "")
+                            if raw_tc_id:
+                                tc_id = raw_tc_id
+                            else:
+                                tc_id = f"tc-{uuid.uuid4().hex[:8]}"
+                                fallback_tool_ids.setdefault(tool_name, deque()).append(tc_id)
+                            if tc_id in emitted_starts:
+                                continue  # HITL 确认后 continue_run 重放，去重
+                            emitted_starts.add(tc_id)
+                            if not thinking_closed:
+                                thinking_closed = True
+                                yield (
+                                    "thinking.end",
+                                    ThinkingEndData(run_id=ctx.run_id, message_id=message_id),
+                                )
+                            yield "state.change", StateChangeData(state="working")
+                            yield (
+                                "tool.call.start",
+                                ToolCallStartData(
+                                    run_id=ctx.run_id,
+                                    tool_call_id=tc_id,
+                                    name=tool_name,
+                                    args=dict(getattr(tool_exec, "tool_args", None) or {}),
+                                    requires_confirmation=False,
+                                ),
+                            )
+                            continue
+
+                        if ev_type in (RunEvent.tool_call_completed, "ToolCallCompleted"):
+                            tool_exec = getattr(ev, "tool", None)
+                            if tool_exec is None:
+                                continue
+                            tool_name = str(getattr(tool_exec, "tool_name", "") or "")
+                            tc_id = _resolve_tool_end_id(
+                                tool_name, str(getattr(tool_exec, "tool_call_id", "") or "")
+                            )
+                            if tc_id in emitted_ends:
+                                continue
+                            emitted_ends.add(tc_id)
+                            agno_failed = bool(getattr(tool_exec, "tool_call_error", False))
+                            recorded = None if agno_failed else _pop_execution(tool_name)
+                            failed = agno_failed or (recorded is not None and not recorded.ok)
+                            output_text = (
+                                recorded.output
+                                if recorded is not None
+                                else str(getattr(tool_exec, "result", "") or "")
+                            )
+                            yield (
+                                "tool.call.end",
+                                ToolCallEndData(
+                                    run_id=ctx.run_id,
+                                    tool_call_id=tc_id,
+                                    status="error" if failed else "success",
+                                    result=None if failed else output_text,
+                                    error=(
+                                        ErrorPayload(
+                                            code=ErrorCode.TOOL_FAILED,
+                                            message=output_text or "工具执行失败",
+                                            retryable=True,
                                         )
-                                        if direction_scanner is not None:
-                                            for cue in direction_scanner.feed(piece):
-                                                cue_emitted = True
-                                                yield "character.cue", cue
-                                else:
-                                    cue_emitted = True
-                                    yield "character.cue", out.cue
-                            if capper.discarded > _TRUNCATE_DRAIN_GRACE_CHARS:
-                                stop_stream = True
-                                break
+                                        if failed
+                                        else None
+                                    ),
+                                ),
+                            )
+                            continue
+
+                        if ev_type in (RunEvent.tool_call_error, "ToolCallError"):
+                            tool_exec = getattr(ev, "tool", None)
+                            tool_name = str(getattr(tool_exec, "tool_name", "") or "")
+                            tc_id = _resolve_tool_end_id(
+                                tool_name, str(getattr(tool_exec, "tool_call_id", "") or "")
+                            )
+                            if tc_id in emitted_ends:
+                                continue
+                            emitted_ends.add(tc_id)
+                            err_text = str(
+                                getattr(ev, "error", None)
+                                or getattr(tool_exec, "result", None)
+                                or "工具执行失败"
+                            )
+                            yield (
+                                "tool.call.end",
+                                ToolCallEndData(
+                                    run_id=ctx.run_id,
+                                    tool_call_id=tc_id,
+                                    status="error",
+                                    result=None,
+                                    error=ErrorPayload(
+                                        code=ErrorCode.TOOL_FAILED,
+                                        message=err_text,
+                                        retryable=True,
+                                    ),
+                                ),
+                            )
+                            continue
+
+                        if ev_type in (RunEvent.run_paused, "RunPaused"):
+                            paused_event = ev
+                            continue
+
+                        if ev_type in (RunEvent.run_content, "RunContent"):
+                            # 思考增量（部分 provider 通过 RunContent.reasoning_content 发出）
+                            reasoning = getattr(ev, "reasoning_content", None) or ""
+                            if reasoning and not thinking_closed:
+                                yield (
+                                    "thinking.delta",
+                                    ThinkingDeltaData(
+                                        run_id=ctx.run_id, message_id=message_id, delta=reasoning
+                                    ),
+                                )
+                            delta = getattr(ev, "content", None)
+                            if not isinstance(delta, str) or not delta:
+                                continue
+                            if not text_started:
+                                for event_type, event_payload in self._open_text_phase(
+                                    ctx, message_id, thinking_closed
+                                ):
+                                    if event_type == "thinking.end":
+                                        thinking_closed = True
+                                    elif event_type == "text.start":
+                                        text_started = True
+                                    yield event_type, event_payload
+                            if cue_parser is None:
+                                piece = capper.feed(delta)
+                                if piece:
+                                    parts.append(piece)
+                                    yield (
+                                        "text.delta",
+                                        TextDeltaData(
+                                            run_id=ctx.run_id,
+                                            message_id=message_id,
+                                            delta=piece,
+                                            source=ctx.source,
+                                        ),
+                                    )
+                                if capper.discarded > _TRUNCATE_DRAIN_GRACE_CHARS:
+                                    stop_stream = True
+                                    break
+                            else:
+                                for out in cue_parser.feed(delta):
+                                    if out.kind == "text":
+                                        piece = capper.feed(out.text)
+                                        if piece:
+                                            parts.append(piece)
+                                            yield (
+                                                "text.delta",
+                                                TextDeltaData(
+                                                    run_id=ctx.run_id,
+                                                    message_id=message_id,
+                                                    delta=piece,
+                                                    source=ctx.source,
+                                                ),
+                                            )
+                                            if direction_scanner is not None:
+                                                for cue in direction_scanner.feed(piece):
+                                                    cue_emitted = True
+                                                    yield "character.cue", cue
+                                    else:
+                                        cue_emitted = True
+                                        yield "character.cue", out.cue
+                                if capper.discarded > _TRUNCATE_DRAIN_GRACE_CHARS:
+                                    stop_stream = True
+                                    break
 
                 if stop_stream or paused_event is None:
+                    break
+
+                pause_rounds += 1
+                if pause_rounds > _MAX_PAUSE_ROUNDS:
+                    logger.warning(
+                        "HITL 暂停轮次超过上限 (%d)，中止续跑：run_id=%s",
+                        _MAX_PAUSE_ROUNDS,
+                        ctx.run_id,
+                    )
                     break
 
                 # HITL 挂起：逐项向客户端请求确认，再调用 acontinue_run 原地续跑
                 active_reqs = list(getattr(paused_event, "active_requirements", None) or [])
                 if not active_reqs:
                     break
+                resolved_count = 0
                 for req in active_reqs:
                     if not getattr(req, "needs_confirmation", False):
                         continue
+                    resolved_count += 1
                     tool_exec = req.tool_execution
                     tc_id = str(
                         getattr(tool_exec, "tool_call_id", "") or f"tc-{uuid.uuid4().hex[:8]}"
@@ -567,6 +602,14 @@ class AgnoAgentService(AgentService):
                                 ),
                             ),
                         )
+
+                if resolved_count == 0:
+                    logger.warning(
+                        "RunPaused 不含待确认项（%d 个未支持的暂停需求），中止续跑：run_id=%s",
+                        len(active_reqs),
+                        ctx.run_id,
+                    )
+                    break
 
                 current_stream = agent.acontinue_run(
                     run_id=getattr(paused_event, "run_id", None) or ctx.run_id,
@@ -661,7 +704,7 @@ class AgnoAgentService(AgentService):
             await self._persist_assistant_only(ctx.session_id, full_text)
         else:
             await self._persist_turn(ctx.session_id, ctx.text, full_text)
-            self._schedule_extract(ctx.text, full_text)
+            self._schedule_extract(ctx.text)
 
         if not cue_emitted:
             self._last_reply[ctx.run_id] = full_text
@@ -677,14 +720,12 @@ class AgnoAgentService(AgentService):
         )
         yield "state.change", StateChangeData(state="idle")
 
-    def _schedule_extract(self, user_text: str, reply: str) -> None:
+    def _schedule_extract(self, user_text: str) -> None:
         if self._memory is None:
             return
 
         async def _run() -> None:
-            await self._memory.extract_and_store(
-                self._model, user_text, reply, preset_id=self._preset_id
-            )
+            await self._memory.extract_and_store(self._model, user_text, preset_id=self._preset_id)
 
         task = asyncio.create_task(_run())
         self._background.add(task)
@@ -717,7 +758,16 @@ class AgnoAgentService(AgentService):
         remember: bool = False,
     ) -> bool:
         pending = self._pending.get(run_id)
-        if pending is None or pending.tool_call_id != tool_call_id or pending.future.done():
+        if pending is None or pending.future.done():
+            return False
+        if pending.tool_call_id != tool_call_id:
+            logger.warning(
+                "忽略不匹配的 tool.confirm：run_id=%s tool=%s expected=%s got=%s",
+                run_id,
+                pending.name,
+                pending.tool_call_id,
+                tool_call_id,
+            )
             return False
         pending.future.set_result((decision, remember))
         return True

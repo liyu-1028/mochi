@@ -37,13 +37,6 @@ def reply_length_requirement(cap: int) -> str:
     return f"\n\n[回复长度硬性限制] 你的整条回复绝对不能超过 {cap} 个字符。{pacing}"
 
 
-def _capped_slice(cap: int, emitted: int, delta: str) -> str:
-    """回复长度封顶的纯函数：返回本次允许放行的文本（可能为切片或空串）。"""
-    if emitted >= cap:
-        return ""
-    return delta[: cap - emitted]
-
-
 def _consume_sentence_trail(text: str, pos: int, limit: int) -> int:
     while pos < limit and text[pos] in _SENTENCE_TRAIL_CHARS:
         pos += 1
@@ -66,6 +59,12 @@ def _first_sentence_end_idx(text: str, limit: int) -> int:
         if text[i] in _SENTENCE_END_CHARS:
             return _consume_sentence_trail(text, i + 1, end)
     return -1
+
+
+def _has_non_trailing_content(text: str) -> bool:
+    """除空白与句尾收口符号（引号/括号/波浪线）外是否还含实质正文。"""
+    stripped = text.strip(" \t\r")
+    return any(ch not in _SENTENCE_TRAIL_CHARS for ch in stripped)
 
 
 def _ends_at_sentence(text: str) -> bool:
@@ -116,13 +115,13 @@ class _SentenceReplyCapper:
             direct_room = self._direct_limit - self._emitted
             if len(rest) <= direct_room:
                 self._emitted += len(rest)
-                if rest.strip(" \t\r"):
+                if _has_non_trailing_content(rest):
                     self._ended_at_sentence = _ends_at_sentence(rest)
                 return rest
             head = rest[:direct_room]
             out.append(head)
             self._emitted += len(head)
-            if head.strip(" \t\r"):
+            if _has_non_trailing_content(head):
                 self._ended_at_sentence = _ends_at_sentence(head)
             rest = rest[direct_room:]
 

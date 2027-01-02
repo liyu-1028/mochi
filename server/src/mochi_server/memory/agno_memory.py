@@ -1,28 +1,31 @@
-"""AgnoMemoryService —— 基于 Agno MemoryManager 的长期记忆生命周期管理（阶段 A2）。
+"""AgnoMemoryService —— 基于 Agno MemoryManager 的长期记忆生命周期管理。
 
 职责：
 - **去重与冲突更新**：通过 Agno ``MemoryManager``（SQLite 持久化）对比已有记忆执行
   新增 / 同类冲突覆盖更新 / 过期删除，避免同一类事实在库中并存多条矛盾记录；
 - **大小模型双保险**：
   - 正常云端/强工具调用模型：优先走 Agno 原生 ``MemoryManager.acreate_user_memories``；
-  - 极小本地模型（如 Ollama 1.5B/3B，A0 实机探针证实原生 tool-call 易漂移）或原生
-    工具调用异常时，自动回落为「带已有记忆 ID 的紧凑 JSON 增量对账（ADD/UPDATE/DELETE）」，
-    再通过 Agno ``MemoryManager`` 原生 CRUD 落库；
+  - 极小本地模型（如 Ollama 1.5B/3B）或原生工具调用异常时，自动回落为
+    「带已有记忆 ID 的紧凑 JSON 增量对账（ADD/UPDATE/DELETE）」，再通过 Agno
+    ``MemoryManager`` 原生 CRUD 落库；
+- **非阻塞事件循环**：同步 SQLAlchemy/SQLite 读写统一经 ``asyncio.to_thread`` 卸载到
+  工作线程执行，不阻塞 FastAPI 与 WebSocket 主事件循环；
 - **前端 `/memories` 零改动兼容**：将 Agno ``UserMemory`` 双向映射为既有 JSON 形态
-  ``{id, category, content, source, createdAt, updatedAt}``（epoch 毫秒、创建倒序）；
-- **老库无损迁移**：幂等导入旧 ``mochi.db`` 的 ``memories`` 表，升级后老记忆零丢失。
+  ``{id, category, content, source, createdAt, updatedAt}``（epoch 毫秒、创建倒序）。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from agno.db.schemas import UserMemory
 from agno.db.sqlite import SqliteDb
@@ -30,7 +33,6 @@ from agno.memory import MemoryManager as AgnoMemoryManager
 from agno.models.base import Model
 
 from ..agno_store import LazyAgnoDb
-from ..store import SessionStore
 from ..store.database import _extract_keywords
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,8 @@ _VALID_SOURCES = frozenset({"auto", "manual"})
 # 极小本地模型尺寸识别（如 qwen2.5:1.5b / llama3.2:3b / qwen2.5:0.5b）
 _TINY_MODEL_SIZE_RE = re.compile(r"(?:^|[:\-_])(\d+(?:\.\d+)?)\s*b(?:$|[^a-z0-9])", re.IGNORECASE)
 _TINY_MODEL_THRESHOLD_B = 4.0
+
+_T = TypeVar("_T")
 
 _AGNO_MEMORY_SYSTEM = (
     "你是 Mochi 的长期记忆管理员，负责维护关于用户的长期事实（fact）与偏好（preference）。\n"
@@ -223,12 +227,22 @@ class AgnoMemoryService:
         items = mm.get_user_memories(user_id=self._user_id)
         return list(items) if items else []
 
+    async def _run_db(self, fn: Callable[[], _T]) -> _T:
+        """在后台线程持锁执行同步 SQLite 读写，避免阻塞主事件循环。"""
+
+        def _locked() -> _T:
+            with self._lock:
+                return fn()
+
+        return await asyncio.to_thread(_locked)
+
     # -- CRUD（对齐 /memories REST 路由契约）---------------------------------
 
     async def list_memories(self, category: str | None = None) -> list[dict[str, Any]]:
         """全部记忆（创建时间倒序）；可选按 category 过滤。"""
-        with self._lock:
-            rows = [_user_memory_to_dict(m) for m in self._raw_memories_sync()]
+        rows = await self._run_db(
+            lambda: [_user_memory_to_dict(m) for m in self._raw_memories_sync()]
+        )
         if category:
             rows = [r for r in rows if r["category"] == category]
         rows.sort(key=lambda r: (r["createdAt"], r["updatedAt"], r["id"]), reverse=True)
@@ -258,14 +272,21 @@ class AgnoMemoryService:
             created_at=created_sec,
             updated_at=updated_sec,
         )
-        with self._lock:
+
+        def _insert() -> dict[str, Any]:
             mm = self._crud_manager()
-            saved_id = mm.add_user_memory(memory=item, user_id=self._user_id) or mid
+            saved_id = mm.add_user_memory(memory=item, user_id=self._user_id)
+            if not saved_id:
+                raise RuntimeError(f"Agno 记忆写入失败：{mid}")
             stored = next(
                 (m for m in self._raw_memories_sync() if m.memory_id == saved_id),
-                item,
+                None,
             )
-        return _user_memory_to_dict(stored)
+            if stored is None:
+                raise RuntimeError(f"Agno 记忆写入后未落库：{saved_id}")
+            return _user_memory_to_dict(stored)
+
+        return await self._run_db(_insert)
 
     async def update_memory(
         self,
@@ -275,7 +296,8 @@ class AgnoMemoryService:
         category: str | None = None,
     ) -> dict[str, Any] | None:
         """编辑记忆内容；不存在返回 None（供 REST 路由返回 404）。"""
-        with self._lock:
+
+        def _update() -> dict[str, Any] | None:
             existing = next(
                 (m for m in self._raw_memories_sync() if m.memory_id == memory_id),
                 None,
@@ -303,11 +325,14 @@ class AgnoMemoryService:
                 (m for m in self._raw_memories_sync() if m.memory_id == memory_id),
                 replacement,
             )
-        return _user_memory_to_dict(stored)
+            return _user_memory_to_dict(stored)
+
+        return await self._run_db(_update)
 
     async def delete_memory(self, memory_id: str) -> bool:
         """删除单条记忆；不存在返回 False。"""
-        with self._lock:
+
+        def _delete() -> bool:
             existing = next(
                 (m for m in self._raw_memories_sync() if m.memory_id == memory_id),
                 None,
@@ -318,9 +343,12 @@ class AgnoMemoryService:
             mm.delete_user_memory(memory_id=memory_id, user_id=self._user_id)
             return True
 
+        return await self._run_db(_delete)
+
     async def clear_all_memories(self) -> int:
         """清空当前用户的全部记忆并返回删除条数。"""
-        with self._lock:
+
+        def _clear() -> int:
             existing = self._raw_memories_sync()
             count = len(existing)
             if count == 0:
@@ -330,6 +358,8 @@ class AgnoMemoryService:
                 if item.memory_id:
                     mm.delete_user_memory(memory_id=item.memory_id, user_id=self._user_id)
             return count
+
+        return await self._run_db(_clear)
 
     async def search_memories(self, query: str, limit: int = _RECALL_LIMIT) -> list[dict[str, Any]]:
         """关键词检索（沿用 CJK 2-gram + 单字 + Latin 分词，按命中数与更新时间排序）。"""
@@ -345,46 +375,6 @@ class AgnoMemoryService:
                 scored.append((hits, row["updatedAt"], row))
         scored.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
         return [row for _, _, row in scored[:limit]]
-
-    # -- 老库无损迁移 --------------------------------------------------------
-
-    async def migrate_legacy_memories(self, session_store: SessionStore | None) -> int:
-        """幂等迁移旧 mochi.db 的 memories 表到 Agno SqliteDb（已存在 ID 自动跳过）。"""
-        if session_store is None:
-            return 0
-        try:
-            legacy_rows = await session_store.list_memories()
-        except Exception:
-            logger.exception("读取旧 mochi.db 记忆失败，跳过迁移")
-            return 0
-        if not legacy_rows:
-            return 0
-
-        migrated = 0
-        with self._lock:
-            existing_ids = {m.memory_id for m in self._raw_memories_sync() if m.memory_id}
-            mm = self._crud_manager()
-            for row in legacy_rows:
-                mid = str(row.get("id") or "").strip()
-                content = str(row.get("content") or "").strip()
-                if not mid or not content or mid in existing_ids:
-                    continue
-                cat = _normalize_category(row.get("category"))
-                src = _normalize_source(row.get("source"))
-                item = UserMemory(
-                    memory_id=mid,
-                    memory=content,
-                    topics=_build_topics(cat, src),
-                    user_id=self._user_id,
-                    created_at=_to_epoch_sec(row.get("createdAt")),
-                    updated_at=_to_epoch_sec(row.get("updatedAt") or row.get("createdAt")),
-                )
-                mm.add_user_memory(memory=item, user_id=self._user_id)
-                existing_ids.add(mid)
-                migrated += 1
-        if migrated:
-            logger.info("已无损迁移 %d 条旧记忆至 mochi-agno.db", migrated)
-        return migrated
 
     # -- 召回（拼装进 system prompt）----------------------------------------
 
@@ -445,11 +435,13 @@ class AgnoMemoryService:
         self,
         model: Model,
         user_text: str,
-        reply: str = "",
         *,
         preset_id: str | None = None,
     ) -> int:
-        """异步提取并去重/冲突更新记忆，返回本次发生变更的条数。失败静默降级。"""
+        """异步提取并去重/冲突更新记忆，返回本次发生变更的条数。失败静默降级。
+
+        只依据用户明确说出的 ``user_text`` 进行沉淀，不喂入助手回复以防人设幻觉污染记忆。
+        """
         if not self._auto_extract or not user_text.strip():
             return 0
         if not isinstance(model, Model) and not hasattr(model, "aresponse"):
@@ -486,7 +478,7 @@ class AgnoMemoryService:
             after = await self._snapshot_map()
             changed = self._count_diff(before, after)
             if changed > 0:
-                self._normalize_auto_topics(before)
+                await self._run_db(lambda: self._normalize_auto_topics_sync(before))
                 logger.info("Agno 记忆自动更新完成：变更 %d 条", changed)
             return changed
         except Exception:
@@ -513,39 +505,39 @@ class AgnoMemoryService:
         )
 
     async def _snapshot_map(self) -> dict[str, str]:
-        with self._lock:
-            return {m.memory_id or "": m.memory for m in self._raw_memories_sync()}
+        return await self._run_db(
+            lambda: {m.memory_id or "": m.memory for m in self._raw_memories_sync()}
+        )
 
     @staticmethod
     def _count_diff(before: dict[str, str], after: dict[str, str]) -> int:
         keys = set(before) | set(after)
         return sum(1 for k in keys if before.get(k) != after.get(k))
 
-    def _normalize_auto_topics(self, before_ids: dict[str, str]) -> None:
-        """确保 Agno 自动写入/更新的记忆带有规范 category:/source: topics 标记。"""
-        with self._lock:
-            mm = self._crud_manager()
-            for item in self._raw_memories_sync():
-                mid = item.memory_id
-                if not mid:
-                    continue
-                topics = item.topics or []
-                has_cat = any(isinstance(t, str) and t.startswith(_CATEGORY_PREFIX) for t in topics)
-                has_src = any(isinstance(t, str) and t.startswith(_SOURCE_PREFIX) for t in topics)
-                if has_cat and has_src:
-                    continue
-                cat, src = _extract_meta(topics)
-                if mid not in before_ids:
-                    src = "auto"
-                updated = UserMemory(
-                    memory_id=mid,
-                    memory=item.memory,
-                    topics=_build_topics(cat, src, topics),
-                    user_id=self._user_id,
-                    created_at=item.created_at,
-                    updated_at=item.updated_at,
-                )
-                mm.replace_user_memory(memory_id=mid, memory=updated, user_id=self._user_id)
+    def _normalize_auto_topics_sync(self, before_ids: dict[str, str]) -> None:
+        """确保 Agno 自动写入/更新的记忆带有规范 category:/source: topics 标记（须在锁内调用）。"""
+        mm = self._crud_manager()
+        for item in self._raw_memories_sync():
+            mid = item.memory_id
+            if not mid:
+                continue
+            topics = item.topics or []
+            has_cat = any(isinstance(t, str) and t.startswith(_CATEGORY_PREFIX) for t in topics)
+            has_src = any(isinstance(t, str) and t.startswith(_SOURCE_PREFIX) for t in topics)
+            if has_cat and has_src:
+                continue
+            cat, src = _extract_meta(topics)
+            if mid not in before_ids:
+                src = "auto"
+            updated = UserMemory(
+                memory_id=mid,
+                memory=item.memory,
+                topics=_build_topics(cat, src, topics),
+                user_id=self._user_id,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+            )
+            mm.replace_user_memory(memory_id=mid, memory=updated, user_id=self._user_id)
 
     async def _reconcile_via_json(self, model: Model, user_text: str) -> int:
         """紧凑 JSON 增量对账（ADD/UPDATE/DELETE），结果通过 Agno MemoryManager CRUD 落库。"""
@@ -571,7 +563,8 @@ class AgnoMemoryService:
             action = str(op.get("action") or "").strip().lower()
             target_id = str(op.get("id") or "").strip()
             content = str(op.get("content") or "").strip()
-            category = _normalize_category(op.get("category"))
+            raw_cat = op.get("category")
+            explicit_cat = raw_cat if raw_cat in _VALID_CATEGORIES else None
 
             if action == "delete" and target_id in existing_by_id:
                 if await self.delete_memory(target_id):
@@ -579,16 +572,21 @@ class AgnoMemoryService:
                     existing_contents.discard(removed["content"])
                     changed += 1
             elif action == "update" and target_id in existing_by_id and content:
-                if existing_by_id[target_id]["content"] == content:
+                if existing_by_id[target_id]["content"] == content and (
+                    explicit_cat is None or explicit_cat == existing_by_id[target_id]["category"]
+                ):
                     continue
-                updated = await self.update_memory(target_id, content, category=category)
+                # 缺省 category 时传 None，保留原有 preference/fact 分类不被覆盖
+                updated = await self.update_memory(target_id, content, category=explicit_cat)
                 if updated is not None:
                     existing_contents.discard(existing_by_id[target_id]["content"])
                     existing_by_id[target_id] = updated
                     existing_contents.add(content)
                     changed += 1
             elif action == "add" and content and content not in existing_contents:
-                added = await self.add_memory(None, category, content, source="auto")
+                added = await self.add_memory(
+                    None, _normalize_category(explicit_cat), content, source="auto"
+                )
                 existing_by_id[added["id"]] = added
                 existing_contents.add(content)
                 changed += 1

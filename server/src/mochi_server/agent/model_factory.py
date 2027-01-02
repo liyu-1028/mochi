@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import anthropic
@@ -203,6 +204,25 @@ def _unwrap_sdk_error(exc: Exception) -> Exception | None:
     return None
 
 
+def _has_http_status(text: str, *codes: int) -> bool:
+    """要求带 HTTP/状态码语境才匹配数字状态码，避免被 request_id/token 数等裸数字误触发。"""
+    joined = "|".join(str(c) for c in codes)
+    return bool(
+        re.search(
+            rf"(?:error\s*code|status(?:\s*code)?|http(?:/\d(?:\.\d)?)?)\s*[:=#]?\s*(?:{joined})\b"
+            rf"|\b(?:{joined})\s+(?:unauthorized|too\s+many\s+requests|payment\s+required|"
+            rf"forbidden|not\s+found|internal\s+server\s+error|bad\s+gateway|"
+            rf"service\s+unavailable|gateway\s+timeout)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _has_vendor_code(text: str, code: str) -> bool:
+    return bool(re.search(rf"\b{re.escape(code)}\b", text))
+
+
 def translate_run_error_event(
     error_type: str | None,
     content: str,
@@ -215,31 +235,35 @@ def translate_run_error_event(
     text = content or ""
     lowered = text.lower()
 
-    if etype == "model_authentication_error" or any(
-        k in lowered
-        for k in ("401", "authentication", "unauthorized", "invalid api key", "invalid_api_key")
+    if (
+        etype == "model_authentication_error"
+        or _has_http_status(text, 401)
+        or any(
+            k in lowered
+            for k in ("authentication", "unauthorized", "invalid api key", "invalid_api_key")
+        )
     ):
         return _auth_error()
-    if "1113" in text or _looks_like_arrears(text) or "error code: 402" in lowered:
+    if _has_vendor_code(text, "1113") or _looks_like_arrears(text) or _has_http_status(text, 402):
         return _quota_error()
     if (
         etype == "context_window_exceeded_error"
-        or "1261" in text
+        or _has_vendor_code(text, "1261")
         or _looks_like_context_overflow(text)
     ):
         return _context_overflow_error()
     if (
         etype == "model_rate_limit_error"
-        or "429" in text
+        or _has_http_status(text, 429)
         or "rate limit" in lowered
         or "too many requests" in lowered
     ):
         return _rate_limit_error()
-    if "error code: 403" in lowered or "permission" in lowered or "forbidden" in lowered:
+    if _has_http_status(text, 403) or "permission" in lowered or "forbidden" in lowered:
         return _permission_error()
     if (
-        "error code: 404" in lowered
-        or "1211" in text
+        _has_http_status(text, 404)
+        or _has_vendor_code(text, "1211")
         or (preset_id != "anthropic" and _looks_like_model_not_found(text))
     ):
         return _model_not_found_error(model, openai_family=preset_id != "anthropic")
@@ -247,10 +271,7 @@ def translate_run_error_event(
         return _timeout_error()
     if _looks_like_connection(text):
         return _connection_error()
-    if any(
-        code in lowered
-        for code in ("error code: 500", "error code: 502", "error code: 503", "error code: 504")
-    ):
+    if _has_http_status(text, 500, 502, 503, 504):
         return _server_unavailable_error()
     logger.warning("未分类的 Agno RunErrorEvent：type=%s content=%s", error_type, text)
     return AgentError(
