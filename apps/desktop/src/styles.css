@@ -1138,6 +1138,7 @@ body {
    消息时由 store 直接不渲染（无声消失，不残留 UI） */
 .bubble-quick {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 2px;
   align-self: flex-start;
@@ -1146,6 +1147,7 @@ body {
 }
 
 .bubbles--left .bubble-quick {
+  justify-content: flex-end;
   align-self: flex-end;
   animation-name: bubble-bloom-left;
 }
@@ -1162,12 +1164,25 @@ body {
   cursor: pointer;
   transition:
     background 0.15s ease,
+    border-color 0.15s ease,
     transform 0.12s ease;
+}
+
+.bubble-quick__btn--primary {
+  background: rgba(255, 232, 238, 0.96);
+  border-color: rgba(239, 174, 192, 0.9);
+  color: #6f3144;
+  font-weight: 500;
 }
 
 .bubble-quick__btn:hover {
   background: #fff5f8;
   color: #2d232a;
+}
+
+.bubble-quick__btn--primary:hover {
+  background: #ffdfe8;
+  color: #5b2335;
 }
 
 .bubble-quick__btn:active {

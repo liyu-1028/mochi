@@ -143,4 +143,39 @@ describe("WorkIntensityTracker", () => {
     expect(breather.careEvent?.careType).toBe("late_night_care");
     expect(breather.snapshot.summary).toContain("深夜");
   });
+
+  it("用户在设置中关闭久坐或深夜关怀开关时精准抑制主动提醒", () => {
+    const tracker = new WorkIntensityTracker();
+    const { now } = advanceWork(tracker, 3_000_000, OVERWORK_HIGH_MINUTES, {
+      localHour: 1,
+      apm: 72,
+      category: "ide",
+    });
+
+    // 同时关闭深夜和久坐关怀 → 自然停顿点静默
+    const bothOff = tracker.step({
+      nowMs: now + 12_000,
+      localHour: 1,
+      systemIdleMs: 12_000,
+      inputRateApm: 0,
+      windowCategory: "ide",
+      screenAsleep: false,
+      focusGuarded: false,
+      prefs: { workCareEnabled: false, lateNightCareEnabled: false },
+    });
+    expect(bothOff.careEvent).toBeNull();
+
+    // 仅开久坐关怀、关深夜关怀 → 跳过 late_night_care，触发 overwork_break
+    const workOnly = tracker.step({
+      nowMs: now + 15_000,
+      localHour: 1,
+      systemIdleMs: 15_000,
+      inputRateApm: 0,
+      windowCategory: "ide",
+      screenAsleep: false,
+      focusGuarded: false,
+      prefs: { workCareEnabled: true, lateNightCareEnabled: false },
+    });
+    expect(workOnly.careEvent?.careType).toBe("overwork_break");
+  });
 });

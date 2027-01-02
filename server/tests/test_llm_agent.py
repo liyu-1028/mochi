@@ -576,6 +576,44 @@ async def test_reply_cap_stops_draining_runaway_stream_early() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reply_cap_stops_cleanly_at_sentence_boundary_without_half_sentence() -> None:
+    """超限时停在最后一个完整句末，绝不露出「一起吃…」这类被腰斩的半句话。"""
+    text = (
+        "哦哦，好久不见！我的书架是你的书房嘛～现在我又坐在你的电脑前，"
+        "看到你翻开新的一本书，觉得我真是个好书架啊！\n\n"
+        "感觉怎么样啊，是不是好久没有见面了？上次我们是这么熟悉的，"
+        "现在已经是很久的朋友了！一起吃个下午茶吧！"
+    )
+    chunks = [AIMessageChunk(content=text[i : i + 7]) for i in range(0, len(text), 7)]
+    model = ScriptedChatModel(calls=[chunks])
+    agent = LLMAgentService(make_test_adapter(model), max_reply_chars=100)
+    events = [(t, p) async for t, p in agent.run(_ctx())]
+
+    deltas = "".join(p.delta for t, p in events if t == "text.delta")
+    end = next(p for t, p in events if t == "text.end")
+    assert deltas == end.full_text
+    assert len(end.full_text) <= 100
+    assert end.full_text.endswith("！")
+    assert "一起吃" not in end.full_text
+    assert not end.full_text.endswith("…")
+
+
+@pytest.mark.asyncio
+async def test_reply_cap_finishes_single_long_sentence_gracefully() -> None:
+    """整条回复只有一句且略超上限时，在宽容窗内把这句话完整说完而不腰斩。"""
+    text = "今" * 95 + "天天气真不错，咱们一起出去散步吧！后面多余的话不该出现。"
+    chunks = [AIMessageChunk(content=text[i : i + 10]) for i in range(0, len(text), 10)]
+    model = ScriptedChatModel(calls=[chunks])
+    agent = LLMAgentService(make_test_adapter(model), max_reply_chars=100)
+    events = [(t, p) async for t, p in agent.run(_ctx())]
+
+    end = next(p for t, p in events if t == "text.end")
+    assert end.full_text.endswith("散步吧！")
+    assert "后面多余" not in end.full_text
+    assert not end.full_text.endswith("…")
+
+
+@pytest.mark.asyncio
 async def test_reply_under_cap_untouched() -> None:
     """未超限回复零影响：无「…」追加，全文原样。"""
     agent, _ = _agent([[AIMessageChunk(content="你好，我是 Mochi")]])

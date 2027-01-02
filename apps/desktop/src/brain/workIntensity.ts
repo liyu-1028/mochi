@@ -20,6 +20,11 @@ export interface ScreenStatusSample {
   screenAsleep: boolean | null;
 }
 
+export interface WorkCarePreferences {
+  workCareEnabled?: boolean;
+  lateNightCareEnabled?: boolean;
+}
+
 export interface WorkTelemetrySample {
   nowMs: number;
   localHour: number;
@@ -28,6 +33,7 @@ export interface WorkTelemetrySample {
   windowCategory: string | null;
   screenAsleep: boolean | null;
   focusGuarded: boolean;
+  prefs?: WorkCarePreferences;
 }
 
 export interface WorkCareEvent {
@@ -296,7 +302,11 @@ export class WorkIntensityTracker {
       return null;
     }
 
+    const lateNightEnabled = sample.prefs?.lateNightCareEnabled ?? true;
+    const workCareEnabled = sample.prefs?.workCareEnabled ?? true;
+
     if (
+      lateNightEnabled &&
       isLateNightHour(sample.localHour) &&
       snap.continuousActiveMinutes >= LATE_NIGHT_CARE_MINUTES &&
       (this.lastLateNightCareAtMs === null ||
@@ -311,6 +321,7 @@ export class WorkIntensityTracker {
         ? OVERWORK_HIGH_MINUTES
         : OVERWORK_MEDIUM_MINUTES;
     if (
+      workCareEnabled &&
       snap.continuousActiveMinutes >= overworkThreshold &&
       (this.lastOverworkCareAtMs === null ||
         sample.nowMs - this.lastOverworkCareAtMs >= OVERWORK_COOLDOWN_MS)

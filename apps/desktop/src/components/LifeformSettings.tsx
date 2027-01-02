@@ -229,6 +229,48 @@ export function LifeformSettings() {
         />
       </label>
 
+      <h4>陪伴打招呼与工作关怀</h4>
+      <label className="settings__field settings__field--toggle">
+        <span>重逢打招呼</span>
+        <input
+          type="checkbox"
+          checked={stagePrefs.reunionGreetingEnabled}
+          onChange={(e) =>
+            setStagePrefs(saveStagePrefs({ reunionGreetingEnabled: e.target.checked }))
+          }
+          aria-label="重逢打招呼"
+        />
+        <small className="settings__hint">
+          合盖、关机或离开 15 分钟以上轻招呼，离开 8 小时以上完整重逢问候
+        </small>
+      </label>
+
+      <label className="settings__field settings__field--toggle">
+        <span>久坐与高强度工作关怀</span>
+        <input
+          type="checkbox"
+          checked={stagePrefs.workCareEnabled}
+          onChange={(e) => setStagePrefs(saveStagePrefs({ workCareEnabled: e.target.checked }))}
+          aria-label="久坐与高强度工作关怀"
+        />
+        <small className="settings__hint">
+          仅在你连续忙碌后停手歇气时轻声提醒，高速打字、全屏或开会期间绝不打扰
+        </small>
+      </label>
+
+      <label className="settings__field settings__field--toggle">
+        <span>深夜陪伴休息提醒</span>
+        <input
+          type="checkbox"
+          checked={stagePrefs.lateNightCareEnabled}
+          onChange={(e) =>
+            setStagePrefs(saveStagePrefs({ lateNightCareEnabled: e.target.checked }))
+          }
+          aria-label="深夜陪伴休息提醒"
+        />
+        <small className="settings__hint">23:00–04:00 持续活跃时在自然停顿点轻声提醒早点休息</small>
+      </label>
+
       <h4>感知能力授权（当前平台：{caps.platform}）</h4>
       {PERMISSION_ITEMS.map(({ key, label, hint }) => {
         const supported = caps[key];

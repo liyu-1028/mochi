@@ -98,11 +98,14 @@ const EXIT_ANIMATION_MS = 190;
 
 export function SpeechBubbleArea({
   onRespondIntent,
+  onQuickReply,
   side: controlledSide,
   onVisibleChange,
 }: {
   /** ask 快速操作回传（M-D）：由 useMochiConnection 注入（App 下传） */
   onRespondIntent: (intentId: string, decision: IntentDecision) => void;
+  /** 阶段 I3 情境快捷接话回调：点击气泡下方轻回应胶囊直接回复 Mochi */
+  onQuickReply?: (text: string) => void;
   /** 由 App 统一锁定传入的侧翼方向；未传时回落本地 useBubbleSide 保持向后兼容 */
   side?: BubbleSide;
   /** 气泡区实际显隐回调（含退场动画收尾），供 App 同步展开/收拢透明侧翼窗口 */
@@ -129,7 +132,9 @@ export function SpeechBubbleArea({
   const latestStreaming = latest?.streaming ?? false;
   const prevId = prev?.id;
   const prevText = prev?.text;
-  const hasQuickBar = shouldShowQuickBar(pendingIntent);
+  const hasQuickBar =
+    shouldShowQuickBar(pendingIntent) ||
+    (onQuickReply !== undefined && getContextualQuickReplies(pendingIntent).length > 0);
 
   // 新回复到来 → 重新展示气泡，收起上一句抽屉
   useEffect(() => {
@@ -211,7 +216,7 @@ export function SpeechBubbleArea({
           emotion={emotion}
         />
       ) : null}
-      <QuickAskBar onRespond={onRespondIntent} />
+      <QuickAskBar onRespond={onRespondIntent} onQuickReply={onQuickReply} />
     </div>
   );
 }
@@ -228,18 +233,58 @@ export function shouldShowQuickBar(
   return pending !== null && pending.quickReplies.length > 0;
 }
 
-/** 主动提问的快速操作条（M-D，§8.6：一次只问一个问题，尽量给快速操作）。
+export interface ContextualQuickReply {
+  label: string;
+  text: string;
+}
+
+/** 纯函数（阶段 I3）：为主动重逢问候与工作关怀提供一键自然接话胶囊。 */
+export function getContextualQuickReplies(
+  pending: { kind: string; action: string } | null,
+): ReadonlyArray<ContextualQuickReply> {
+  if (!pending) return [];
+  if (pending.kind === "reunion") {
+    return [
+      { label: "我回来啦", text: "我回来啦～" },
+      { label: "刚忙完", text: "刚忙完一阵，回来歇会儿" },
+    ];
+  }
+  if (pending.kind === "work_care") {
+    return [{ label: "好，歇会儿", text: "好呀，我先活动一下歇会儿" }];
+  }
+  return [];
+}
+
+/** 主动提问与情境快捷接话操作条（M-D + I3）：
  *  数据源 store.pendingIntent：companion.intent 事件置入、
  *  过期/回传/用户发消息时移除（无声消失，不残留 UI）。 */
 export function QuickAskBar({
   onRespond,
+  onQuickReply,
 }: {
   onRespond: (intentId: string, decision: IntentDecision) => void;
+  onQuickReply?: (text: string) => void;
 }) {
   const pending = useConversation((s) => s.pendingIntent);
-  if (pending === null || !shouldShowQuickBar(pending)) return null;
+  const clearPendingIntent = useConversation((s) => s.clearPendingIntent);
+  const contextual = onQuickReply ? getContextualQuickReplies(pending) : [];
+  const showIntentActions = shouldShowQuickBar(pending);
+  if (pending === null || (!showIntentActions && contextual.length === 0)) return null;
   return (
     <div className="bubble-quick" data-intent-id={pending.intentId}>
+      {contextual.map((chip) => (
+        <button
+          key={chip.label}
+          type="button"
+          className="bubble-quick__btn bubble-quick__btn--primary"
+          onClick={() => {
+            clearPendingIntent();
+            onQuickReply?.(chip.text);
+          }}
+        >
+          {chip.label}
+        </button>
+      ))}
       {pending.quickReplies.map((q) => (
         <button
           key={q}

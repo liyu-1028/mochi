@@ -341,7 +341,8 @@ async def test_massive_fragmented_streaming_chunks() -> None:
     events = [(t, p) async for t, p in agent.run(ctx)]
 
     delta_events = [p for t, p in events if t == "text.delta"]
-    assert len(delta_events) == DEFAULT_MAX_REPLY_CHARS + 1  # 截断正文 + 「…」
+    # 尾部句缓冲会合并最后几十字符防腰斩半句，因此帧数 ≤ 上限+1，但拼接总长严格等于上限+「…」
+    assert 1 < len(delta_events) <= DEFAULT_MAX_REPLY_CHARS + 1
 
     text_end = next(p for t, p in events if t == "text.end")
     assert text_end.full_text == "中" * DEFAULT_MAX_REPLY_CHARS + "…"

@@ -1,7 +1,5 @@
 /**
- * stagePrefs —— Live2D 默认样板皮偏好（sidecar 未就绪或离线启动时的本地兜底）。
- *
- * 通过 localStorage 持久化，并在 Tauri 多窗口下用 `mochi:stage-prefs-changed` 实时同步。
+ * stagePrefs —— Live2D 样板皮与陪伴互动偏好（localStorage 持久化 + Tauri 跨窗口实时同步）。
  */
 import { emit } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
@@ -11,6 +9,12 @@ export interface StagePrefs {
   live2dSample: Live2DSampleId;
   microAudioEnabled: boolean;
   visualEmotesEnabled: boolean;
+  /** 阶段 I1/I3：开机/合盖/离开 ≥15 分钟后再次见面时主动打招呼 */
+  reunionGreetingEnabled: boolean;
+  /** 阶段 I2/I3：连续工作后在自然停顿呼吸点提醒活动休息 */
+  workCareEnabled: boolean;
+  /** 阶段 I2/I3：深夜 23:00–04:00 持续忙碌时在自然停顿点轻声提醒休息 */
+  lateNightCareEnabled: boolean;
 }
 
 export const EVENT_STAGE_PREFS_CHANGED = "mochi:stage-prefs-changed";
@@ -20,7 +24,14 @@ const DEFAULT_PREFS: StagePrefs = {
   live2dSample: "Hiyori",
   microAudioEnabled: true,
   visualEmotesEnabled: true,
+  reunionGreetingEnabled: true,
+  workCareEnabled: true,
+  lateNightCareEnabled: true,
 };
+
+function readBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
 
 export function loadStagePrefs(): StagePrefs {
   try {
@@ -29,11 +40,20 @@ export function loadStagePrefs(): StagePrefs {
     if (!raw) return { ...DEFAULT_PREFS };
     const parsed = JSON.parse(raw) as Partial<StagePrefs>;
     const live2dSample: Live2DSampleId = parsed.live2dSample === "Mao" ? "Mao" : "Hiyori";
-    const microAudioEnabled =
-      typeof parsed.microAudioEnabled === "boolean" ? parsed.microAudioEnabled : true;
-    const visualEmotesEnabled =
-      typeof parsed.visualEmotesEnabled === "boolean" ? parsed.visualEmotesEnabled : true;
-    return { live2dSample, microAudioEnabled, visualEmotesEnabled };
+    return {
+      live2dSample,
+      microAudioEnabled: readBool(parsed.microAudioEnabled, DEFAULT_PREFS.microAudioEnabled),
+      visualEmotesEnabled: readBool(parsed.visualEmotesEnabled, DEFAULT_PREFS.visualEmotesEnabled),
+      reunionGreetingEnabled: readBool(
+        parsed.reunionGreetingEnabled,
+        DEFAULT_PREFS.reunionGreetingEnabled,
+      ),
+      workCareEnabled: readBool(parsed.workCareEnabled, DEFAULT_PREFS.workCareEnabled),
+      lateNightCareEnabled: readBool(
+        parsed.lateNightCareEnabled,
+        DEFAULT_PREFS.lateNightCareEnabled,
+      ),
+    };
   } catch {
     return { ...DEFAULT_PREFS };
   }

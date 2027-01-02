@@ -87,8 +87,12 @@ _EMOTION_INTENSITY = 0.75
 #: 配套前端气泡正文最大高度（styles.css .bubble__body）。
 #: cue 标记不受影响——解析器照常喂入，尾部动作标记照常触发。
 DEFAULT_MAX_REPLY_CHARS = 200
-#: 触发硬截断后允许继续吸收尾部 [[cue:...]] 的最大溢出冗余字符数，超出则立刻止损停流
+#: 触发收口后允许继续吸收尾部 [[cue:...]] 的最大溢出冗余字符数，超出则立刻止损停流
 _TRUNCATE_DRAIN_GRACE_CHARS = 80
+#: 若到达字数上限时单句尚未结束，最多额外放行的句尾完结宽容字数（避免腰斩唯一一句话）
+_SENTENCE_FINISH_GRACE_CHARS = 35
+_SENTENCE_END_CHARS = frozenset("。！？!?\n")
+_SENTENCE_TRAIL_CHARS = frozenset("”’』」）)~～")
 
 
 def reply_length_requirement(cap: int) -> str:
@@ -116,6 +120,164 @@ def _capped_slice(cap: int, emitted: int, delta: str) -> str:
     if emitted >= cap:
         return ""
     return delta[: cap - emitted]
+
+
+def _consume_sentence_trail(text: str, pos: int, limit: int) -> int:
+    while pos < limit and text[pos] in _SENTENCE_TRAIL_CHARS:
+        pos += 1
+    return pos
+
+
+def _last_sentence_end_idx(text: str, limit: int) -> int:
+    """在 text[:limit] 内找最后一个完整句末标点后的切片位置；无则返回 -1。"""
+    end = min(len(text), limit)
+    for i in range(end - 1, -1, -1):
+        if text[i] in _SENTENCE_END_CHARS:
+            return _consume_sentence_trail(text, i + 1, end)
+    return -1
+
+
+def _first_sentence_end_idx(text: str, limit: int) -> int:
+    """在 text[:limit] 内找第一个完整句末标点后的切片位置；无则返回 -1。"""
+    end = min(len(text), limit)
+    for i in range(end):
+        if text[i] in _SENTENCE_END_CHARS:
+            return _consume_sentence_trail(text, i + 1, end)
+    return -1
+
+
+def _ends_at_sentence(text: str) -> bool:
+    stripped = text.rstrip(" \t\r")
+    if not stripped:
+        return False
+    if stripped.endswith("\n"):
+        return True
+    i = len(stripped) - 1
+    while i >= 0 and stripped[i] in _SENTENCE_TRAIL_CHARS:
+        i -= 1
+    return i >= 0 and stripped[i] in _SENTENCE_END_CHARS
+
+
+class _SentenceReplyCapper:
+    """按完整句子边界收口的流式回复长度控制器。
+
+    - 前 (cap - tail_buffer) 字零延迟直通流式输出；
+    - 接近上限的尾部缓冲按句末标点放出完整句子：若模型继续多说超出 cap，
+      直接丢弃未说完的半句开头（例如「一起吃」），绝不向用户展示半截话或生硬「…」；
+    - 若到达 cap 时整条回复尚未出现过句末标点，允许最多宽容 35 字让该句自然说完；
+    - 仅当全文完全无标点（如纯长串）且超出上限时，才回退为硬截断 +「…」兜底。
+    """
+
+    def __init__(self, cap: int) -> None:
+        self._cap = cap
+        tail_buffer = min(30, max(16, int(cap * 0.25)))
+        self._direct_limit = max(0, cap - tail_buffer)
+        self._emitted = 0
+        self._ended_at_sentence = False
+        self._buffer = ""
+        self._closed = False
+        self.discarded = 0
+        self.needs_ellipsis = False
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        if self._closed:
+            self.discarded += len(chunk)
+            return ""
+
+        out: list[str] = []
+        rest = chunk
+
+        # 1. 未到尾部句缓冲阈值前零延迟直通
+        if not self._buffer and self._emitted < self._direct_limit:
+            direct_room = self._direct_limit - self._emitted
+            if len(rest) <= direct_room:
+                self._emitted += len(rest)
+                if rest.strip(" \t\r"):
+                    self._ended_at_sentence = _ends_at_sentence(rest)
+                return rest
+            head = rest[:direct_room]
+            out.append(head)
+            self._emitted += len(head)
+            if head.strip(" \t\r"):
+                self._ended_at_sentence = _ends_at_sentence(head)
+            rest = rest[direct_room:]
+
+        self._buffer += rest
+        remaining = max(0, self._cap - self._emitted)
+
+        # 2. 在剩余 cap 额度内，有完整句子立刻放出
+        if remaining > 0 and self._buffer:
+            last_end = _last_sentence_end_idx(self._buffer, remaining)
+            if last_end > 0:
+                seg = self._buffer[:last_end]
+                out.append(seg)
+                self._emitted += len(seg)
+                self._ended_at_sentence = True
+                self._buffer = self._buffer[last_end:]
+                remaining = max(0, self._cap - self._emitted)
+
+        # 3. 缓冲区超出 cap 剩余额度 → 完整句干净收口，或等待当前长句说完
+        if len(self._buffer) > remaining:
+            if self._ended_at_sentence:
+                # 已在完整句末收尾：直接丢弃未闭合半句，无需省略号
+                self.discarded += len(self._buffer)
+                self._buffer = ""
+                self._closed = True
+            else:
+                grace_limit = remaining + _SENTENCE_FINISH_GRACE_CHARS
+                first_end = _first_sentence_end_idx(self._buffer, grace_limit)
+                if first_end > 0:
+                    seg = self._buffer[:first_end].rstrip("\r\n")
+                    if seg:
+                        out.append(seg)
+                        self._emitted += len(seg)
+                    self.discarded += len(self._buffer) - first_end
+                    self._buffer = ""
+                    self._ended_at_sentence = True
+                    self._closed = True
+                elif len(self._buffer) >= grace_limit:
+                    # 超过宽容窗仍无任何句末标点：回退硬截断 +「…」兜底
+                    seg = self._buffer[:remaining]
+                    if seg:
+                        out.append(seg)
+                        self._emitted += len(seg)
+                    self.discarded += len(self._buffer) - len(seg)
+                    self._buffer = ""
+                    self._closed = True
+                    self.needs_ellipsis = True
+
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self._closed or not self._buffer:
+            self._buffer = ""
+            return ""
+        remaining = max(0, self._cap - self._emitted)
+        if len(self._buffer) <= remaining:
+            seg = self._buffer
+            self._buffer = ""
+            self._emitted += len(seg)
+            return seg
+        if self._ended_at_sentence:
+            self.discarded += len(self._buffer)
+            self._buffer = ""
+            self._closed = True
+            return ""
+        first_end = _first_sentence_end_idx(self._buffer, remaining + _SENTENCE_FINISH_GRACE_CHARS)
+        if first_end > 0:
+            seg = self._buffer[:first_end].rstrip("\r\n")
+            self.discarded += len(self._buffer) - first_end
+            self._buffer = ""
+            self._closed = True
+            return seg
+        seg = self._buffer[:remaining]
+        self.discarded += len(self._buffer) - len(seg)
+        self._buffer = ""
+        self._closed = True
+        self.needs_ellipsis = True
+        return seg
 
 
 @dataclass
@@ -337,11 +499,8 @@ class LLMAgentService(AgentService):
         thinking_closed = False
         text_started = False
         parts: list[str] = []
-        # 回复长度封顶（[agent].max_reply_chars）：emitted=已放行字符数，truncated=是否丢弃过文本
-        reply_cap = self._max_reply_chars
-        emitted_chars = 0
-        discarded_chars = 0
-        reply_truncated = False
+        # 回复长度封顶（[agent].max_reply_chars）：按完整句子边界收口，避免腰斩半句话
+        capper = _SentenceReplyCapper(self._max_reply_chars)
         cue_source = "proactive" if proactive else "reply"
         cue_parser = (
             CueStreamParser(ctx.run_id, message_id, source=cue_source)
@@ -436,13 +595,8 @@ class LLMAgentService(AgentService):
                                         text_started = True
                                     yield event_type, event_payload
                             if cue_parser is None:
-                                # cue 路径关闭：原始增量直发（M-B 行为，长度封顶）
-                                piece = _capped_slice(reply_cap, emitted_chars, delta)
-                                emitted_chars += len(piece)
-                                overflow = len(delta) - len(piece)
-                                if overflow > 0:
-                                    reply_truncated = True
-                                    discarded_chars += overflow
+                                # cue 路径关闭：原始增量经句子边界长度控制器放行
+                                piece = capper.feed(delta)
                                 if piece:
                                     parts.append(piece)
                                     yield (
@@ -454,7 +608,7 @@ class LLMAgentService(AgentService):
                                             source=ctx.source,
                                         ),
                                     )
-                                if discarded_chars > _TRUNCATE_DRAIN_GRACE_CHARS:
+                                if capper.discarded > _TRUNCATE_DRAIN_GRACE_CHARS:
                                     stop_stream = True
                                     break
                             else:
@@ -463,12 +617,7 @@ class LLMAgentService(AgentService):
                                 # 长度封顶只丢文本，cue 输出不受影响
                                 for out in cue_parser.feed(delta):
                                     if out.kind == "text":
-                                        piece = _capped_slice(reply_cap, emitted_chars, out.text)
-                                        emitted_chars += len(piece)
-                                        overflow = len(out.text) - len(piece)
-                                        if overflow > 0:
-                                            reply_truncated = True
-                                            discarded_chars += overflow
+                                        piece = capper.feed(out.text)
                                         if piece:
                                             parts.append(piece)
                                             yield (
@@ -487,7 +636,7 @@ class LLMAgentService(AgentService):
                                     else:
                                         cue_emitted = True
                                         yield "character.cue", out.cue
-                                if discarded_chars > _TRUNCATE_DRAIN_GRACE_CHARS:
+                                if capper.discarded > _TRUNCATE_DRAIN_GRACE_CHARS:
                                     stop_stream = True
                                     break
                     if stop_stream:
@@ -523,9 +672,7 @@ class LLMAgentService(AgentService):
         if cue_parser is not None:
             for out in cue_parser.flush():
                 if out.kind == "text":
-                    piece = _capped_slice(reply_cap, emitted_chars, out.text)
-                    emitted_chars += len(piece)
-                    reply_truncated = reply_truncated or len(piece) < len(out.text)
+                    piece = capper.feed(out.text)
                     if piece:
                         parts.append(piece)
                         yield (
@@ -537,24 +684,47 @@ class LLMAgentService(AgentService):
                                 source=ctx.source,
                             ),
                         )
+                        if direction_scanner is not None:
+                            for cue in direction_scanner.feed(piece):
+                                cue_emitted = True
+                                yield "character.cue", cue
                 else:
                     cue_emitted = True
                     yield "character.cue", out.cue
             if cue_parser.dropped:
                 logger.info("character.cue 丢弃计数：run_id=%s %s", ctx.run_id, cue_parser.dropped)
+
+        # 尾部句缓冲区收口：未超限完整放出，超限时按句末自然截停
+        tail = capper.flush()
+        if tail:
+            parts.append(tail)
+            yield (
+                "text.delta",
+                TextDeltaData(
+                    run_id=ctx.run_id,
+                    message_id=message_id,
+                    delta=tail,
+                    source=ctx.source,
+                ),
+            )
             if direction_scanner is not None:
-                if direction_scanner.dropped:
-                    logger.info(
-                        "舞台指示丢弃计数：run_id=%s %s",
-                        ctx.run_id,
-                        direction_scanner.dropped,
-                    )
-                for cue in direction_scanner.flush():
+                for cue in direction_scanner.feed(tail):
                     cue_emitted = True
                     yield "character.cue", cue
 
-        # 长度封顶收尾：发生过截断 → 以「…」收尾（气泡/TTS/落盘一致）
-        if reply_truncated:
+        if direction_scanner is not None:
+            if direction_scanner.dropped:
+                logger.info(
+                    "舞台指示丢弃计数：run_id=%s %s",
+                    ctx.run_id,
+                    direction_scanner.dropped,
+                )
+            for cue in direction_scanner.flush():
+                cue_emitted = True
+                yield "character.cue", cue
+
+        # 仅当无标点长串触发硬截断时补「…」；已在完整句末收口则不加省略号
+        if capper.needs_ellipsis:
             parts.append("…")
             yield (
                 "text.delta",

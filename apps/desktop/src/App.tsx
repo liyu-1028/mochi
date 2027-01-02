@@ -389,6 +389,7 @@ export default function App() {
         <SpeechBubbleArea
           side={bubbleSide}
           onRespondIntent={respondIntent}
+          onQuickReply={sendText}
           onVisibleChange={setBubbleVisible}
         />
         <ToolActivity confirmTool={confirmTool} onStop={cancelRun} />

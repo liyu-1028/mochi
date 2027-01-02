@@ -58,6 +58,11 @@ import {
   type HybridViewMode,
 } from "../character/live2d/live2dParamMapper";
 import { MOUTH_CLOSED, onDelta, stepMouth, volumeToOpen } from "../character/mouth";
+import {
+  EVENT_STAGE_PREFS_CHANGED,
+  loadStagePrefs,
+  type StagePrefs,
+} from "../character/stagePrefs";
 import { ttsPlayer } from "../character/ttsPlayer";
 import { BreathingController } from "../character/breathing";
 import { getCursor, reportCursor } from "../passthrough/cursorTracker";
@@ -264,10 +269,16 @@ export function Live2DStage({
     const workTracker = new WorkIntensityTracker();
     let lastScreenPollAtMs = 0;
     let cachedScreenAsleep: boolean | null = null;
+    let companionPrefs: StagePrefs = loadStagePrefs();
 
     const handleReunion = (reunion: ReunionEvent | null) => {
       if (!alive || !reunion) return;
       workTracker.resetSession();
+      rt.setUserWorkSummary(null);
+      if (!companionPrefs.reunionGreetingEnabled) {
+        publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
+        return;
+      }
       // 见面瞬间先做自然肢体挥手，LLM 问候交由服务端 companion.signal 生成（无本地模板兜底）
       pendingLocalCueRef.current = "wave";
       const snap = rt.snapshot();
@@ -275,7 +286,6 @@ export function Live2DStage({
       setAtmosphere(
         computeAmbientAtmosphere(new Date().getHours(), snap.emotion.slow, snap.refusing),
       );
-      rt.setUserWorkSummary(null);
       publishBodyStateSnapshot(rt.buildBodyStateSnapshot());
       publishPendingReunion(reunion);
     };
@@ -412,6 +422,10 @@ export function Live2DStage({
         windowCategory,
         screenAsleep: cachedScreenAsleep,
         focusGuarded: focusedNow || focusState.protected,
+        prefs: {
+          workCareEnabled: companionPrefs.workCareEnabled,
+          lateNightCareEnabled: companionPrefs.lateNightCareEnabled,
+        },
       });
       rt.setUserWorkSummary(workRes.snapshot.summary);
       if (workRes.careEvent) {
@@ -548,15 +562,33 @@ export function Live2DStage({
           unlisteners.push(fn);
         })
         .catch(() => undefined);
+
+      void listen<StagePrefs>(EVENT_STAGE_PREFS_CHANGED, ({ payload }) => {
+        if (payload) companionPrefs = payload;
+      })
+        .then((fn) => {
+          if (!alive) {
+            fn();
+            return;
+          }
+          unlisteners.push(fn);
+        })
+        .catch(() => undefined);
     } else {
       const onPrefsEvent = (evt: Event) => {
         const detail = (evt as CustomEvent<LifeformPrefsPatch>).detail;
         if (detail) applyPrefsPatch(detail);
       };
+      const onStagePrefsEvent = (evt: Event) => {
+        const detail = (evt as CustomEvent<StagePrefs>).detail;
+        if (detail) companionPrefs = detail;
+      };
       window.addEventListener(EVENT_LIFEFORM_PREFS_CHANGED, onPrefsEvent);
-      unlisteners.push(() =>
-        window.removeEventListener(EVENT_LIFEFORM_PREFS_CHANGED, onPrefsEvent),
-      );
+      window.addEventListener(EVENT_STAGE_PREFS_CHANGED, onStagePrefsEvent);
+      unlisteners.push(() => {
+        window.removeEventListener(EVENT_LIFEFORM_PREFS_CHANGED, onPrefsEvent);
+        window.removeEventListener(EVENT_STAGE_PREFS_CHANGED, onStagePrefsEvent);
+      });
     }
 
     return () => {
