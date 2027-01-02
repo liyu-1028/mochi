@@ -193,6 +193,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             KeyStore(),
             store=app.state.store,
             checkpointer=saver,
+            agno_db=app.state.agno_db,
             memory_service=app.state.memory_service,
             config_path=get_config_path(),  # 工具白名单落盘目标（6.5）
             skin_registry=app.state.skin_registry,
@@ -282,6 +283,7 @@ def create_app(
             config,
             key_store,
             store=app.state.store,
+            agno_db=app.state.agno_db,
             memory_service=app.state.memory_service,
             config_path=app.state.config_path,
             skin_registry=app.state.skin_registry,

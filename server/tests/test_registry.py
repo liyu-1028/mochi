@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from agno.models.anthropic import Claude
 
 from mochi_server.agent import (
     AgentError,
+    AgnoAgentService,
     EchoAgentService,
-    LangChainAdapter,
-    LLMAgentService,
     ProviderRegistry,
 )
 from mochi_server.config import (
@@ -83,7 +83,7 @@ def test_missing_provider_falls_back_to_trial(key_store):
 def test_openai_compatible_resolves_to_llm_agent(key_store):
     registry = ProviderRegistry(_cloud_config(), key_store)
     agent = registry.current_agent()
-    assert isinstance(agent, LLMAgentService)
+    assert isinstance(agent, AgnoAgentService)
 
 
 def test_agent_cached_until_config_update(key_store):
@@ -143,7 +143,7 @@ def test_missing_key_raises_agent_error_not_crash(key_store):
 
 
 def test_anthropic_resolves_to_llm_agent(key_store):
-    """M1-S4（ADR-0008 D2）：Anthropic 接入 langchain 封装。"""
+    """Anthropic 协议装配至 Agno Claude 模型。"""
     key_store.set_key("claude", "sk-ant-test")
     connection = ModelConnectionConfig(preset_id="anthropic", display_name="Claude")
     profile = ModelProfileConfig(
@@ -156,8 +156,8 @@ def test_anthropic_resolves_to_llm_agent(key_store):
         _config("claude", {"claude": connection}, {"claude": profile}), key_store
     )
     agent = registry.current_agent()
-    assert isinstance(agent, LLMAgentService)
-    assert isinstance(agent.adapter, LangChainAdapter)
+    assert isinstance(agent, AgnoAgentService)
+    assert isinstance(agent.model, Claude)
 
 
 def test_anthropic_missing_key_raises_agent_error_not_crash(key_store):

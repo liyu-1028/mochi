@@ -1,6 +1,7 @@
 """Agent 认知核心（M0-S1 echo 桩 → M0-S2 真实模型适配层 → M1-S4 langchain）。"""
 
 from .adapters import ChatMessage, LangChainAdapter, ProviderAdapter
+from .agno_agent import AgnoAgentService
 from .echo_agent import EchoAgentService
 from .errors import AgentError
 from .llm_agent import LLMAgentService
@@ -24,6 +25,7 @@ __all__ = [
     "AgentEvent",
     "AgentFactory",
     "AgentService",
+    "AgnoAgentService",
     "ChatMessage",
     "DangerLevel",
     "EchoAgentService",

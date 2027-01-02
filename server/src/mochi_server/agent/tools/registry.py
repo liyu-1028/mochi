@@ -21,8 +21,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from agno.tools.function import Function
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, ValidationError
+
+from .policy import ToolPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +95,52 @@ class ToolRegistry:
     def list_specs(self) -> list[ToolSpec]:
         return list(self._specs.values())
 
-    # -- 声明轨（bind_tools 入参） -------------------------------------------
+    # -- 声明轨（Agno Function / MCP 扩展位） -------------------------------
+
+    def agno_tools(
+        self,
+        policy: ToolPolicy | None = None,
+        *,
+        result_sink: list[ToolExecution] | None = None,
+    ) -> list[Function]:
+        """导出 Agno ``Function`` 列表，统一经 ``execute()`` 收口执行与参数校验。
+
+        - ``requires_confirmation`` 结合 ``DangerLevel`` 与 ``ToolPolicy`` 白名单动态计算
+          （``policy is None`` 时沿用原语义：不弹窗确认，直接执行）；
+        - 传 ``result_sink`` 时记录每次 ``ToolExecution``，便于上层区分 ``success`` / ``error``
+          而不向 Agno 日志抛无意义栈追踪。
+        """
+        functions: list[Function] = []
+        for spec in self._specs.values():
+            needs_confirm = (
+                spec.danger is DangerLevel.DANGEROUS
+                and policy is not None
+                and not policy.is_allowed(spec.name)
+            )
+            functions.append(
+                Function(
+                    name=spec.name,
+                    description=spec.description,
+                    parameters=spec.args_schema.model_json_schema(),
+                    entrypoint=self._declare_agno_entrypoint(spec.name, result_sink),
+                    skip_entrypoint_processing=True,
+                    requires_confirmation=needs_confirm,
+                )
+            )
+        return functions
+
+    def _declare_agno_entrypoint(
+        self, name: str, result_sink: list[ToolExecution] | None
+    ) -> Callable[..., Awaitable[str]]:
+        async def _run(**kwargs: Any) -> str:
+            execution = await self.execute(name, kwargs)
+            if result_sink is not None:
+                result_sink.append(execution)
+            return execution.output
+
+        return _run
+
+    # -- 声明轨（旧 LangChain 过渡路径，A4 清理） ----------------------------
 
     def langchain_tools(self) -> list[StructuredTool]:
         """按需构建 LC 工具列表（不缓存；注册表低频变更，构建廉价）。

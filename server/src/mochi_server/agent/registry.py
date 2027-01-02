@@ -16,6 +16,7 @@ from pathlib import Path
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
+from ..agno_store import LazyAgnoDb
 from ..config import (
     TRIAL_PROFILE_ID,
     AppConfig,
@@ -25,7 +26,7 @@ from ..config import (
     save_config,
 )
 from ..events import SEMANTIC_ACTIONS
-from ..memory import AgnoMemoryService, MemoryManager
+from ..memory import AgnoMemoryService
 from ..model_runtime import ModelRuntime
 from ..motion.library import MotionLibrary
 from ..persona import build_system_prompt
@@ -33,9 +34,9 @@ from ..secrets import KeyStore
 from ..skin.registry import SkinRegistry
 from ..skin_manifest import SkinAction, SkinManifest
 from ..store import SessionStore
+from .agno_agent import AgnoAgentService
 from .echo_agent import EchoAgentService
 from .errors import AgentError
-from .llm_agent import LLMAgentService
 from .service import AgentService
 from .tools import ToolPolicy, ToolRegistry, register_builtin_tools
 
@@ -52,6 +53,7 @@ class AgentFactory:
         store: SessionStore | None = None,
         *,
         checkpointer: BaseCheckpointSaver | None = None,
+        agno_db: LazyAgnoDb | None = None,
         memory_service: AgnoMemoryService | None = None,
         config_path: Path | None = None,
         skin_registry: SkinRegistry | None = None,
@@ -61,12 +63,13 @@ class AgentFactory:
         self._key_store = key_store or KeyStore()
         self._model_runtime = ModelRuntime(config, self._key_store)
         self._store = store  # 会话持久化（M1-S1）；None 时 Agent 保持单轮行为
-        self._memory: AgnoMemoryService | MemoryManager | None = (
+        self._agno_db = agno_db
+        self._memory: AgnoMemoryService | None = (
             memory_service
             if memory_service is not None
             else (
-                MemoryManager(store, auto_extract=config.memory.auto_extract)
-                if store is not None
+                AgnoMemoryService(agno_db, auto_extract=config.memory.auto_extract)
+                if agno_db is not None
                 else None
             )
         )
@@ -177,19 +180,22 @@ class AgentFactory:
 
     def _build_agent(self, profile_id: str, cfg: ModelProfileConfig) -> AgentService:
         # 缺 Key 等构造期问题在工厂内抛 AgentError，由 RunManager 转为 run.error
-        adapter = self._model_runtime.adapter_for(profile_id)
-        # 人格注入（6.13，ADR-0005）：system prompt 由 [character.persona] 拼装。
+        model, target = self._model_runtime.model_for(profile_id)
+        # 人格注入（6.13）：system prompt 由 [character.persona] 拼装。
         # 全空回退 DEFAULT_SYSTEM_PROMPT；配置更新经 update_config 缓存失效后重建生效。
         system_prompt = build_system_prompt(self._config.character.persona)
         # 皮肤能力提供者（G2）：闭包读活动配置 + 注册表，换肤即时生效（无需重建 agent）
         skin_provider = self._performance_skin if self._skin_registry is not None else None
-        return LLMAgentService(
-            adapter,
+        return AgnoAgentService(
+            model,
+            model_name=target.model,
+            preset_id=target.preset_id,
+            protocol=target.protocol,
             system_prompt=system_prompt,
             store=self._store,
-            memory_manager=self._memory,
+            agno_db=self._agno_db,
+            memory_service=self._memory,
             tool_registry=self._tools,
-            checkpointer=self._checkpointer,
             tool_policy=self._tool_policy,
             context_window=cfg.context_window,
             emotion_enabled=self._config.agent.emotion == "auto",

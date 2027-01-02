@@ -9,7 +9,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from agno.models.message import Message
+
 from ..events import BodyStateSnapshot
+
+#: 缺省上下文窗口（模型未声明 context_window 时的保守兜底）
+DEFAULT_CONTEXT_WINDOW = 8192
+#: 为回复预留的最小 token 预算
+_REPLY_RESERVE_MIN = 512
+#: 历史裁剪提示语（截断旧消息时注入 system 末尾，让模型知情）
+_HISTORY_OMITTED_NOTE = "\n\n（较早的部分历史对话因上下文窗口限制已省略。）"
 
 #: 工具使用提示：小模型带人格 system prompt 时易把工具调用当纯文本输出或编造结果，绑定工具时追加。
 _TOOL_NUDGE = (
@@ -85,3 +94,76 @@ def format_body_state_prompt(body: BodyStateSnapshot | None) -> str:
     elif body.refusing == "tired":
         lines.append("- 状态提示：你现在很困很累，语气偏软偏懒，可以轻声说想先歇会儿。")
     return "\n".join(lines)
+
+
+def estimate_tokens(text: str) -> int:
+    """保守 token 估算（零外部 tokenizer 依赖）：CJK 约 1 字 1 token，ASCII 约 4 字符 1 token。"""
+    if not text:
+        return 0
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    non_ascii = len(text) - ascii_chars
+    return max(1, non_ascii + (ascii_chars + 3) // 4)
+
+
+def compute_memory_budget(
+    system_prompt: str, user_text: str, *, context_window: int | None = None
+) -> int:
+    """按当前上下文窗口计算可供长期记忆注入的安全字符预算（最多占剩余预算 1/3）。"""
+    window = context_window or DEFAULT_CONTEXT_WINDOW
+    reply_reserve = max(_REPLY_RESERVE_MIN, min(2048, window // 4))
+    used = estimate_tokens(system_prompt) + estimate_tokens(user_text)
+    available = max(0, window - reply_reserve - used)
+    return available // 3
+
+
+def trim_history_to_window(
+    system_prompt: str,
+    history: Sequence[dict[str, Any]],
+    user_text: str,
+    *,
+    context_window: int | None = None,
+) -> tuple[str, list[dict[str, Any]], int]:
+    """按上下文窗口从新到旧保留历史消息，超限时丢弃最旧条目并补充省略说明。"""
+    window = context_window or DEFAULT_CONTEXT_WINDOW
+    reply_reserve = max(_REPLY_RESERVE_MIN, min(2048, window // 4))
+    available = max(
+        0, window - reply_reserve - estimate_tokens(system_prompt) - estimate_tokens(user_text)
+    )
+    kept_rev: list[dict[str, Any]] = []
+    used = 0
+    for msg in reversed(history):
+        cost = estimate_tokens(str(msg.get("content", ""))) + 4
+        if used + cost > available:
+            break
+        kept_rev.append(dict(msg))
+        used += cost
+    kept = list(reversed(kept_rev))
+    dropped = len(history) - len(kept)
+    effective_system = system_prompt + _HISTORY_OMITTED_NOTE if dropped > 0 else system_prompt
+    return effective_system, kept, dropped
+
+
+def build_agno_messages(
+    history: Sequence[dict[str, Any]],
+    user_text: str,
+    *,
+    merge_same_role: bool = False,
+) -> list[Message]:
+    """将历史与当前输入组装为 Agno Message 列表（Anthropic 协议按需合并连续同角色）。"""
+    raw: list[tuple[str, str]] = [
+        (str(m["role"]), str(m["content"]))
+        for m in history
+        if m.get("role") in ("user", "assistant")
+    ]
+    raw.append(("user", user_text))
+    if not merge_same_role:
+        return [Message(role=role, content=content) for role, content in raw]
+
+    merged: list[tuple[str, str]] = []
+    for role, content in raw:
+        if merged and merged[-1][0] == role:
+            prev_role, prev_content = merged[-1]
+            merged[-1] = (prev_role, prev_content + "\n" + content)
+        else:
+            merged.append((role, content))
+    return [Message(role=role, content=content) for role, content in merged]

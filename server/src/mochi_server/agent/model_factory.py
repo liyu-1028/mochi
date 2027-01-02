@@ -203,6 +203,65 @@ def _unwrap_sdk_error(exc: Exception) -> Exception | None:
     return None
 
 
+def translate_run_error_event(
+    error_type: str | None,
+    content: str,
+    *,
+    model: str,
+    preset_id: str = "custom",
+) -> AgentError:
+    """将 Agno 流式 RunErrorEvent（error_type + content）翻译为可读 AgentError。"""
+    etype = (error_type or "").lower()
+    text = content or ""
+    lowered = text.lower()
+
+    if etype == "model_authentication_error" or any(
+        k in lowered
+        for k in ("401", "authentication", "unauthorized", "invalid api key", "invalid_api_key")
+    ):
+        return _auth_error()
+    if "1113" in text or _looks_like_arrears(text) or "error code: 402" in lowered:
+        return _quota_error()
+    if (
+        etype == "context_window_exceeded_error"
+        or "1261" in text
+        or _looks_like_context_overflow(text)
+    ):
+        return _context_overflow_error()
+    if (
+        etype == "model_rate_limit_error"
+        or "429" in text
+        or "rate limit" in lowered
+        or "too many requests" in lowered
+    ):
+        return _rate_limit_error()
+    if "error code: 403" in lowered or "permission" in lowered or "forbidden" in lowered:
+        return _permission_error()
+    if (
+        "error code: 404" in lowered
+        or "1211" in text
+        or (preset_id != "anthropic" and _looks_like_model_not_found(text))
+    ):
+        return _model_not_found_error(model, openai_family=preset_id != "anthropic")
+    if _looks_like_timeout(text):
+        return _timeout_error()
+    if _looks_like_connection(text):
+        return _connection_error()
+    if any(
+        code in lowered
+        for code in ("error code: 500", "error code: 502", "error code: 503", "error code: 504")
+    ):
+        return _server_unavailable_error()
+    logger.warning("未分类的 Agno RunErrorEvent：type=%s content=%s", error_type, text)
+    return AgentError(
+        ErrorPayload(
+            code=ErrorCode.INTERNAL,
+            message="我这边出了点小状况，请再试一次",
+            retryable=True,
+        )
+    )
+
+
 def translate_model_error(exc: Exception, *, model: str, preset_id: str = "custom") -> AgentError:
     """将 OpenAI/Anthropic SDK 或 Agno 异常统一收敛为可读 AgentError。"""
     if isinstance(exc, AgentError):
