@@ -83,7 +83,7 @@
       <rect x="0" y="0" width="1200" height="380" rx="28" ry="28" />
     </clipPath>
 
-    <style>
+    <style><![CDATA[
       .brand-title {
         font-family: "SF Pro Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
         font-weight: 800;
@@ -173,7 +173,7 @@
         94% { transform: translateY(-3px) scale(1); }
       }
 
-      /* Floating speech bubble & hearts */
+      /* Floating speech bubble and hearts */
       @keyframes floatSoft {
         0%, 100% { transform: translateY(0px) rotate(-2deg); }
         50% { transform: translateY(-9px) rotate(2deg); }
@@ -266,7 +266,7 @@
       .wbar-4 { animation: wave4 1.6s ease-in-out infinite; }
       .wbar-5 { animation: wave5 1.5s ease-in-out infinite; }
       .status-dot { animation: statusPulse 2.2s ease-in-out infinite; }
-    </style>
+    ]]></style>
   </defs>
 
   <g clip-path="url(#cardClip)">

@@ -22,12 +22,12 @@ Featured on [Agent2048](https://agent2048.com/zh/projects/ipriqjvx2gnh)
 
 ## ✨ Features
 
-- 🍡 **Hybrid Live2D 2.5D Stage** — Rests transparently in the corner of your screen with click-through margins, then smoothly transitions into a warm ambient-lit close-up stage when chatting. Features natural breathing, eye-blinking, cursor gaze tracking, blushing emotions, head-pat/annoyance interactions, and drag physics.
-- 🌿 **Context-Aware Companionship** — Remembers how long you were away (light greeting after 15 min, warm LLM-generated reunion after 8 hours), senses local work rhythm and late-night sessions without recording keystrokes or screenshots, and stays quiet during fullscreen apps, meetings, or fast typing.
-- 🧠 **Open-Source Agno Core & Smart Memory** — Powered by Python FastAPI + [Agno](https://github.com/agno-agi/agno) (`telemetry=False`), supporting multi-session streaming chat, conflict-resolving long-term memory updates, and human-in-the-loop (HITL) confirmation for sensitive tool calls.
-- ⚡ **Streamlined Multi-Provider Setup** — Built-in presets for DeepSeek, MiniMax (CN / Global), Alibaba Bailian, Zhipu, OpenAI, Anthropic, and custom OpenAI/Anthropic-compatible endpoints. 3-step setup with per-provider key reuse; all API keys stay in the OS keychain.
-- 🎨 **Custom Live2D Skins & Cloud Voice** — Ships with official Live2D samples (Hiyori / Mao) and zero-config drag-and-drop import for any Cubism 3/4/5 `.zip` package. Includes customizable 3-axis persona, Alibaba Bailian CosyVoice v3 TTS, and Paraformer push-to-talk.
-- 💬 **Cheek-Anchored Bubbles & Native Panels** — Side-wing speech bubbles stay close to Mochi without covering the character, with clean sentence-boundary capping, a redesigned borderless 5-tab Settings panel, portable settings backup, and sanitized diagnostics export.
+- 🍡 **Hybrid Live2D 2.5D Stage** — Transparent full-body idle in the corner, smooth close-up transition during chat.
+- 👀 **Lively Embodied Presence** — Natural breathing, blinking, cursor gaze tracking, blushing, head-pats, and drag physics.
+- 🌿 **Context-Aware Care** — LLM-generated reunion greetings, work & late-night care, and auto-quiet during focus or meetings.
+- 🧠 **Agno Agent & Memory** — Powered by open-source [Agno](https://github.com/agno-agi/agno) with conflict-updating memory and HITL tool confirmation.
+- ⚡ **Multi-Provider Models** — 3-step setup for DeepSeek, MiniMax, Bailian, OpenAI, and Anthropic with OS keychain storage.
+- 🎨 **Skins & Cloud Voice** — Drag-and-drop Live2D `.zip` skin import, custom persona, and Alibaba Bailian TTS / push-to-talk.
 
 ## 🖼️ Demo
 
