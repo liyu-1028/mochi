@@ -85,6 +85,10 @@ logger = logging.getLogger(__name__)
 _EMOTION_INTENSITY = 0.75
 _DENIED_TOOL_MESSAGE = "用户拒绝了本次操作"
 _MAX_PAUSE_ROUNDS = 16
+# 新会话且长期记忆为空时的显式边界提示，防止小模型把“Mochi”误当成用户的名字
+_EMPTY_MEMORY_NOTE = (
+    "\n\n[关于用户的记忆] 目前为空（你自己是 Mochi；你目前还不知道用户的名字或任何个人信息）。"
+)
 
 
 @dataclass
@@ -229,7 +233,7 @@ class AgnoAgentService(AgentService):
         if self._cue_enabled:
             skin = self._current_skin()
             effective_system += cue_prompt_section(skin)
-            if not proactive:
+            if not proactive and (skin is None or skin.resource_type != "live2d"):
                 effective_system += POSE_PROMPT
 
         effective_prompt_cap = (
@@ -244,9 +248,11 @@ class AgnoAgentService(AgentService):
             memory_budget = compute_memory_budget(
                 effective_system + length_req, ctx.text, context_window=self._context_window
             )
-            effective_system += await self._memory.recall_for_prompt(
-                ctx.text, max_chars=memory_budget
-            )
+            recalled = await self._memory.recall_for_prompt(ctx.text, max_chars=memory_budget)
+            if recalled:
+                effective_system += recalled
+            elif not history and memory_budget >= len(_EMPTY_MEMORY_NOTE):
+                effective_system += _EMPTY_MEMORY_NOTE
 
         effective_system += length_req
         effective_system, trimmed_history, dropped = trim_history_to_window(

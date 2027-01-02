@@ -156,10 +156,21 @@ async def test_manual_memory_api_persists_and_is_used_after_restart():
 async def test_no_memory_or_none_service_keeps_clean_system_prompt(
     store: SessionStore, mm: AgnoMemoryService
 ):
-    agent, model = _recording_agent(store, mm)
-    await _collect_events(agent, _ctx(text="你好"))
-    assert model.captured_messages[0][0][1] == "你是助手" + reply_length_requirement(200)
+    from mochi_server.agent.agno_agent import _EMPTY_MEMORY_NOTE
 
+    # 启用记忆但库为空且全新会话：明确告知模型当前无用户记忆，防止小模型把 Mochi 误认成用户名字
+    agent, model = _recording_agent(store, mm)
+    await _collect_events(agent, _ctx(text="我叫什么？"))
+    assert model.captured_messages[0][0][1] == (
+        "你是助手" + _EMPTY_MEMORY_NOTE + reply_length_requirement(200)
+    )
+
+    # 已有同会话历史时不再注入空白提示（避免干扰刚在对话里告知的名字）
+    agent_follow, model_follow = _recording_agent(store, mm)
+    await _collect_events(agent_follow, _ctx(text="我叫什么？"))
+    assert model_follow.captured_messages[0][0][1] == "你是助手" + reply_length_requirement(200)
+
+    # 未启用记忆服务时保持干净 system prompt
     agent2, model2 = _recording_agent(store, None)
     await _collect_events(agent2, _ctx(text="你好"))
     assert model2.captured_messages[0][0][1] == "你是助手" + reply_length_requirement(200)
