@@ -88,13 +88,16 @@ class SkinRegistry:
             manifest_to_summary(m, source="user", base_url=self.user_base_url(m.id))
             for m in user_manifests
         ]
-        # 用户 id 与内置冲突时用户皮肤覆盖列表项（get 同口径），
-        # 但内置模型文件仍在前端资产位，实践中 id 冲突属导入校验防区
+        # 用户 id 与内置冲突时保留内置项（与 get 同口径：内置优先），过滤掉同 id 用户条目
         return builtin if not users else builtin + [u for u in users if u.id not in _BUILTIN_BY_ID]
 
     def get(self, skin_id: str) -> SkinManifest | None:
         if skin_id in _BUILTIN_BY_ID:
             return _BUILTIN_BY_ID[skin_id]
+        with self._lock:
+            cached = self._user_skins.get(skin_id)
+        if cached is not None:
+            return cached
         self.reload()
         with self._lock:
             return self._user_skins.get(skin_id)
@@ -126,7 +129,14 @@ class SkinRegistry:
         with self._lock:
             if self._user_skins.pop(skin_id, None) is None:
                 return False
-        shutil.rmtree(get_skins_dir() / skin_id, ignore_errors=True)
+        skin_dir = get_skins_dir() / skin_id
+        try:
+            shutil.rmtree(skin_dir)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.error("删除用户皮肤目录失败：%s（%s）", skin_id, exc)
+            raise
         return True
 
     def reload(self) -> None:

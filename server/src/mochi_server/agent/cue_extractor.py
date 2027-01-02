@@ -146,7 +146,13 @@ class CueStreamParser:
             match = _TAG_COMPLETE.match(buf, start)
             if match is None:
                 if _looks_like_tag_start(buf[start:]):
-                    # 可能是合法标记被 chunk 截断（或畸形）：截断处无从判定 → 挂起
+                    close = buf.find("]]", start)
+                    if close >= 0:
+                        # 畸形且已闭合：立即丢弃到 ]] 并继续扫描后续正文/合法标记（不挂起）
+                        self._count(_DROP_MALFORMED)
+                        pos = close + 2
+                        continue
+                    # 可能是合法标记被 chunk 截断：挂起等下一增量
                     self._hold = buf[start:]
                     break
                 # `[[` 后明显不是 cue 标记 → 按普通文本放行（继续扫描嵌套的 [[）
@@ -161,7 +167,7 @@ class CueStreamParser:
         """流末收口：挂起缓存中合法标记前缀（畸形/半畸形）整段丢弃，其余放行。"""
         out: list[ParserOutput] = []
         if self._hold:
-            if _TAG_ATTEMPT.match(self._hold):
+            if _looks_like_tag_start(self._hold) or _POSE_ATTEMPT.match(self._hold):
                 out.extend(self._emit_text(self._drop_malformed_hold()))
             else:
                 out.extend(self._emit_text(self._hold))
@@ -301,7 +307,8 @@ def _looks_like_tag_start(fragment: str) -> bool:
     截断例：`[[c`、`[[ cu`（下一增量可能补全为合法标记，须挂起等待）；
     非标记例：`[[code]]`、`[[queue`（前缀不吻合 → 按普通文本放行）。
     """
-    f = re.sub(r"\s+", "", fragment).lower()[: len(_ATTEMPT_LITERAL) + 1]
+    head = fragment[:24]
+    f = re.sub(r"\s+", "", head).lower()[: len(_ATTEMPT_LITERAL) + 1]
     return _ATTEMPT_LITERAL.startswith(f) or f.startswith(_ATTEMPT_LITERAL)
 
 
@@ -335,7 +342,7 @@ def _paren_depth_after(text: str, start_depth: int) -> int:
     for ch in text:
         if ch == "（":
             depth += 1
-        elif ch == ")":
+        elif ch == "）":
             depth = max(0, depth - 1)
     return depth
 

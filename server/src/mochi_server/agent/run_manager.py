@@ -93,6 +93,17 @@ class RunManager:
         self._coordinator: object | None = None
         # 协程通知的后台任务登记（防 GC 中途回收）
         self._attention_tasks: set[asyncio.Task[None]] = set()
+        self._active_run_count = 0
+
+    def _enter_active_run(self) -> None:
+        self._active_run_count += 1
+        if self._active_run_count == 1:
+            self._notify_attention(lambda c: c.notify_run_active(True))
+
+    def _leave_active_run(self) -> None:
+        self._active_run_count = max(0, self._active_run_count - 1)
+        if self._active_run_count == 0:
+            self._notify_attention(lambda c: c.notify_run_active(False))
 
     @property
     def has_active_runs(self) -> bool:
@@ -106,6 +117,7 @@ class RunManager:
             return
         self._cancel_error_recovery()  # 新回合开始，error 表情让位给 thinking
         self._notify_attention(lambda c: c.notify_user_message())  # 用户消息（M-D）
+        self._enter_active_run()
         self._runs[data.run_id] = asyncio.create_task(self._run_loop(data))
 
     async def start_proactive_run(self, start: ProactiveStart) -> None:
@@ -115,7 +127,7 @@ class RunManager:
             logger.warning("重复的主动 runId，忽略：%s", start.run_id)
             return
         self._cancel_error_recovery()
-        self._notify_attention(lambda c: c.notify_run_active(True))
+        self._enter_active_run()
         self._runs[start.run_id] = asyncio.create_task(self._run_loop(start))
 
     def attach_coordinator(self, coordinator: object) -> None:
@@ -210,6 +222,7 @@ class RunManager:
         task = self._runs.get(run_id)
         if task and not task.done():
             self._interrupted.add(run_id)
+            task.add_done_callback(lambda _t, rid=run_id: self._interrupted.discard(rid))
             task.cancel()
 
     async def _send_state(self, state: str) -> None:
@@ -263,24 +276,23 @@ class RunManager:
                 text=data.text,
                 body_state=getattr(data, "body_state", None),
             )
-        await self._send(
-            make_frame(
-                EVENT_TYPES["run.started"],
-                RunStartedData(
-                    run_id=ctx.run_id,
-                    session_id=ctx.session_id,
-                    source=ctx.source,
-                    intent_id=ctx.intent_id,
-                ),
-                _now_ms(),
-            )
-        )
-
         reason = "complete"
         agent: AgentService | None = None
         # 工具计时（M-D D3）：tool_call_id → (name, 开始时刻)，收口时报注意力
         tool_timings: dict[str, tuple[str, int]] = {}
         try:
+            await self._send(
+                make_frame(
+                    EVENT_TYPES["run.started"],
+                    RunStartedData(
+                        run_id=ctx.run_id,
+                        session_id=ctx.session_id,
+                        source=ctx.source,
+                        intent_id=ctx.intent_id,
+                    ),
+                    _now_ms(),
+                )
+            )
             # 解析在 try 内：构造期错误（缺 Key、未实现的 provider）也走 run.error
             agent = self._agent_source()
             self._run_agents[ctx.run_id] = agent
@@ -311,28 +323,28 @@ class RunManager:
             )
             await self._send_state("error")
             self._schedule_error_recovery()
-
-        with contextlib.suppress(Exception):
-            await self._send(
-                make_frame(
-                    EVENT_TYPES["run.finished"],
-                    RunFinishedData(run_id=ctx.run_id, reason=reason),
-                    _now_ms(),
-                )
-            )
-
-        # 情绪后置补发（2.5，ADR-0009）：run.finished 之后送达，不阻塞回合收口；
-        # 取消/出错回合不补发；钩子自身带超时兑底，异常不外溢
-        if reason == "complete" and agent is not None:
+        finally:
             with contextlib.suppress(Exception):
-                for event_type, payload in await asyncio.wait_for(
-                    agent.post_run_events(ctx), timeout=_POST_RUN_TIMEOUT_S
-                ):
-                    await self._send(make_frame(event_type, payload, _now_ms()))
+                await self._send(
+                    make_frame(
+                        EVENT_TYPES["run.finished"],
+                        RunFinishedData(run_id=ctx.run_id, reason=reason),
+                        _now_ms(),
+                    )
+                )
 
-        self._notify_attention(lambda c: c.notify_run_active(False))
-        if isinstance(data, ProactiveStart):
-            self._notify_attention(lambda c: c.on_run_finished(reason))  # type: ignore[attr-defined]
-        self._runs.pop(data.run_id, None)
-        self._run_agents.pop(data.run_id, None)
-        self._interrupted.discard(data.run_id)
+            # 情绪后置补发（2.5，ADR-0009）：run.finished 之后送达，不阻塞回合收口；
+            # 取消/出错回合不补发；钩子自身带超时兑底，异常不外溢
+            if reason == "complete" and agent is not None:
+                with contextlib.suppress(Exception):
+                    for event_type, payload in await asyncio.wait_for(
+                        agent.post_run_events(ctx), timeout=_POST_RUN_TIMEOUT_S
+                    ):
+                        await self._send(make_frame(event_type, payload, _now_ms()))
+
+            self._leave_active_run()
+            if isinstance(data, ProactiveStart):
+                self._notify_attention(lambda c: c.on_run_finished(reason))  # type: ignore[attr-defined]
+            self._runs.pop(data.run_id, None)
+            self._run_agents.pop(data.run_id, None)
+            self._interrupted.discard(data.run_id)

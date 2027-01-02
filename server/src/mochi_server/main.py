@@ -128,6 +128,8 @@ def _setup_file_logging() -> None:
     release 下 sidecar 的 stdout/stderr 被桌面壳丢弃（sidecar.rs Stdio::null），
     不落盘则任何运行期问题（含 CORS 预检/请求到达情况）都无从排查（功能清单 1.8 铺垫）。
     """
+    from logging.handlers import RotatingFileHandler
+
     from .paths import get_data_dir
 
     root = logging.getLogger()
@@ -135,7 +137,9 @@ def _setup_file_logging() -> None:
         return  # 已装过（多次 create_app / 测试复用）
     try:
         log_path = get_data_dir() / "mochi-server.log"
-        handler = logging.FileHandler(log_path, encoding="utf-8")
+        handler = RotatingFileHandler(
+            log_path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         handler.addFilter(SensitiveDataFilter())
         root.addHandler(handler)
@@ -150,8 +154,8 @@ def _resolve_app_config(app: FastAPI) -> AppConfig | None:
     if app.state.agent is not None:  # 测试显式注入路径：无 config 语境
         return None
     registry = getattr(app.state, "registry", None)
-    if registry is not None and getattr(registry, "_config", None) is not None:
-        cfg = registry._config  # type: ignore[attr-defined]
+    if registry is not None:
+        cfg = getattr(registry, "config", None)
         if isinstance(cfg, AppConfig):
             return cfg
     return None
@@ -200,19 +204,23 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logger.warning("写回默认 Live2D 装扮失败，仅本次内存生效：%s", exc)
         registry.update_config(config)
         logger.info("不可用的装扮 %s 已切换为默认 Live2D 角色", active_skin)
-    # 端口发现（M1-S0）：uvicorn 的端口经 MOCHI_SIDECAR_PORT 约定，就绪即写。
-    # 注：lifespan 先于 socket 监听执行，前端连接由重连机制兜住毫秒级窗口。
-    write_runtime_file(resolve_port())
+    # 端口发现（M1-S0）：uvicorn 的端口经 MOCHI_SIDECAR_PORT 约定，就绪即写，
+    # 并同步刷新皮肤资源基址（打包版 8199 被占用回退随机端口时保证 /user-skins 可达）。
+    resolved_port = resolve_port()
+    if getattr(app.state, "skin_registry", None) is not None:
+        app.state.skin_registry.set_base_url(f"http://127.0.0.1:{resolved_port}")
+    write_runtime_file(resolved_port)
     yield
     remove_runtime_file()
-    # 关闭 Agno SQLite 连接池
+    # 关闭 Agno SQLite 连接池与会话库连接（独立 try/finally 防单点异常跳过后续清理）
     agno_db = getattr(app.state, "agno_db", None)
-    if agno_db is not None:
-        agno_db.close()
-    # 关闭会话库连接（测试用 TestClient 同样走此路径）
-    store = getattr(app.state, "store", None)
-    if store is not None:
-        await store.close()
+    try:
+        if agno_db is not None:
+            agno_db.close()
+    finally:
+        store = getattr(app.state, "store", None)
+        if store is not None:
+            await store.close()
 
 
 def create_app(
@@ -539,6 +547,8 @@ def create_app(
             body = await request.json()
         except Exception:
             return {"ok": False, "error": "body 不是合法 JSON"}
+        if not isinstance(body, dict):
+            return {"ok": False, "error": "body 必须是 JSON 对象"}
         action_id = str(body.get("actionId", "")).strip()
         channel = str(body.get("channel", "body")).strip()
         # 通道化白名单强校验（I3 起 locomotion 同样只收词表内 id）

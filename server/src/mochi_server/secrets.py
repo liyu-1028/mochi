@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import shlex
 import subprocess
 import sys
 
@@ -38,11 +39,18 @@ def _on_macos() -> bool:
 
 
 def _cli_set(service: str, username: str, secret: str) -> None:
-    """macOS `security` CLI 写入/更新条目（-U：已存在则更新）。"""
+    """macOS `security -i` 经 stdin 写入/更新条目，明文 Key 不进进程 argv 或异常 cmd。"""
+    cmd_line = (
+        f"add-generic-password -U -s {shlex.quote(service)} "
+        f"-a {shlex.quote(username)} -w {shlex.quote(secret)}\n"
+    )
     subprocess.run(
-        [_SECURITY_CLI, "add-generic-password", "-U", "-s", service, "-a", username, "-w", secret],
+        [_SECURITY_CLI, "-i"],
+        input=cmd_line,
+        text=True,
         check=True,
         capture_output=True,
+        timeout=10,
     )
 
 
@@ -52,17 +60,21 @@ def _cli_get(service: str, username: str) -> str | None:
         [_SECURITY_CLI, "find-generic-password", "-s", service, "-a", username, "-w"],
         capture_output=True,
         text=True,
+        timeout=10,
     )
     if result.returncode != 0:
         return None
     return result.stdout.rstrip("\n")
 
 
-def _cli_delete(service: str, username: str) -> None:
-    subprocess.run(
+def _cli_delete(service: str, username: str) -> bool:
+    result = subprocess.run(
         [_SECURITY_CLI, "delete-generic-password", "-s", service, "-a", username],
         capture_output=True,
+        timeout=10,
     )
+    # 0 = 删除成功；44 (errSecItemNotFound) = 条目已不存在（幂等）
+    return result.returncode in (0, 44)
 
 
 def key_ref_for(provider_id: str) -> str:
@@ -110,8 +122,12 @@ class KeyStore:
                 try:
                     _cli_set(ref, _USERNAME, secret)
                     return ref
-                except (subprocess.CalledProcessError, OSError) as cli_exc:
-                    raise KeyStoreError(f"钥匙串写入失败：{cli_exc}") from cli_exc
+                except subprocess.CalledProcessError as cli_exc:
+                    raise KeyStoreError(
+                        f"钥匙串写入失败（security 退出码 {cli_exc.returncode}）"
+                    ) from None
+                except (subprocess.TimeoutExpired, OSError) as cli_exc:
+                    raise KeyStoreError(f"钥匙串写入失败：{type(cli_exc).__name__}") from None
             raise KeyStoreError(f"钥匙串写入失败：{exc}") from exc
 
     def get_key(self, provider_id: str) -> str | None:
@@ -141,8 +157,12 @@ class KeyStore:
             keyring.get_keyring().delete_password(ref, _USERNAME)
         except KeyringError:
             if _on_macos():
-                with contextlib.suppress(OSError):
-                    _cli_delete(ref, _USERNAME)
+                try:
+                    ok = _cli_delete(ref, _USERNAME)
+                except (subprocess.TimeoutExpired, OSError) as exc:
+                    raise KeyStoreError(f"钥匙串删除失败：{type(exc).__name__}") from None
+                if not ok and _cli_get(ref, _USERNAME) is not None:
+                    raise KeyStoreError("钥匙串删除失败：条目仍存在") from None
 
     @staticmethod
     def mask(secret: str) -> str:

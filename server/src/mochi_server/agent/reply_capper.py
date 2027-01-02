@@ -18,7 +18,7 @@ _TRUNCATE_DRAIN_GRACE_CHARS = 80
 #: 若到达字数上限时单句尚未结束，最多额外放行的句尾完结宽容字数（避免腰斩唯一一句话）
 _SENTENCE_FINISH_GRACE_CHARS = 35
 _SENTENCE_END_CHARS = frozenset("。！？!?\n")
-_SENTENCE_TRAIL_CHARS = frozenset("”’』」）)~～")
+_SENTENCE_TRAIL_CHARS = frozenset("”’\"'』」）)】》〕~～")
 
 
 def reply_length_requirement(cap: int) -> str:
@@ -27,7 +27,7 @@ def reply_length_requirement(cap: int) -> str:
     按用户设置的 max_reply_chars 动态给出「上限 + 80% 安全目标 + 句数节奏」，
     并置于 system prompt 最末尾（记忆段落之后），让大小模型在限额内自然讲完完整一句。
     """
-    safe_target = max(30, int(cap * 0.8))
+    safe_target = max(1, min(cap, max(30, int(cap * 0.8))))
     if cap <= 120:
         pacing = f"请严格控制在 {safe_target} 字以内（最多 1~2 句完整的话，不要分段，说完即止）。"
     elif cap <= 250:

@@ -20,7 +20,6 @@ from ..config import (
     AppConfig,
     ModelProfileConfig,
     ResolvedModelTarget,
-    load_config,
     save_config,
 )
 from ..events import SEMANTIC_ACTIONS
@@ -108,15 +107,15 @@ class AgentFactory:
         return self._tool_policy
 
     def _persist_tool_whitelist(self, names: list[str]) -> None:
-        """「总是允许」白名单落盘（沿 config_routes._apply 惯例，原子写）。
+        """「总是允许」白名单落盘（沿 config_routes._apply 惯例：深拷贝内存配置 → 落盘 → 热更新）。
 
         无 config_path（测试注入路径）时仅更新内存配置，热生效不落盘。
         """
         if self._config_path is None:
-            self._config.tools.allowed = names
+            self._config.tools.allowed = list(names)
             return
-        config = load_config(self._config_path)
-        config.tools.allowed = names
+        config = self._config.model_copy(deep=True)
+        config.tools.allowed = list(names)
         save_config(self._config_path, config)
         self.update_config(config)  # 热生效（含 agent 缓存失效）
 
@@ -146,7 +145,20 @@ class AgentFactory:
         if cache is not None and cache[0] == self._version and cache[1] == profile_id:
             return cache[2]
 
-        agent = self._build_agent(profile_id, cfg)
+        try:
+            agent = self._build_agent(profile_id, cfg)
+        except ValueError as exc:
+            from ..events import ErrorCode, ErrorPayload
+            from .errors import AgentError
+
+            raise AgentError(
+                ErrorPayload(
+                    code=ErrorCode.MODEL_UNAVAILABLE,
+                    message=str(exc),
+                    retryable=False,
+                    hint="请在设置中检查模型连接的厂商、协议与端点配置是否完整",
+                )
+            ) from exc
         self._agent_cache = (self._version, profile_id, agent)
         return agent
 

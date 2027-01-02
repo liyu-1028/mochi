@@ -139,6 +139,8 @@ DIRECTION_KEYWORDS: dict[str, tuple[str, str]] = {
     "敲键盘": ("body", "type"),
     "打字": ("body", "type"),
     # -- face：情绪（EMOTIONS 词表内）--
+    "不开心": ("face", "sad"),
+    "不高兴": ("face", "sad"),
     "微笑": ("face", "happy"),
     "笑了笑": ("face", "happy"),
     "嘻嘻": ("face", "happy"),

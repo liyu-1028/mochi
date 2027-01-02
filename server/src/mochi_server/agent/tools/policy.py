@@ -32,9 +32,17 @@ class ToolPolicy:
 
     def allow_always(self, name: str) -> None:
         """入白名单并持久化（幂等：已在名单则不动盘）。"""
-        current = self._load()
-        if name in current:
+        normalized = name.strip()
+        if not normalized:
+            logger.warning("忽略空工具名的「总是允许」白名单请求")
             return
-        current.append(name)
-        self._save(current)
-        logger.info("工具 %s 已加入「总是允许」白名单", name)
+        current = list(self._load())
+        if normalized in current:
+            return
+        current.append(normalized)
+        try:
+            self._save(current)
+        except OSError:
+            logger.exception("工具 %s 的「总是允许」白名单持久化失败（本轮照常放行）", normalized)
+        else:
+            logger.info("工具 %s 已加入「总是允许」白名单", normalized)

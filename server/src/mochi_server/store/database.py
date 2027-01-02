@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -32,7 +33,7 @@ DB_FILENAME = "mochi.db"
 _MIGRATIONS: dict[int, list[str]] = {
     1: [
         """
-        CREATE TABLE sessions (
+        CREATE TABLE IF NOT EXISTS sessions (
             id         TEXT PRIMARY KEY,
             title      TEXT,
             created_at INTEGER NOT NULL,
@@ -40,7 +41,7 @@ _MIGRATIONS: dict[int, list[str]] = {
         )
         """,
         """
-        CREATE TABLE messages (
+        CREATE TABLE IF NOT EXISTS messages (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
             role       TEXT NOT NULL,
@@ -48,12 +49,12 @@ _MIGRATIONS: dict[int, list[str]] = {
             ts         INTEGER NOT NULL
         )
         """,
-        "CREATE INDEX idx_messages_session_ts ON messages(session_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_messages_session_ts ON messages(session_id, ts)",
     ],
-    # M1-S3 记忆技能（功能清单 6.4）：跨会话长期记忆，LIKE 关键词召回。
+    # M1-S3 记忆技能（功能清单 6.4）：历史保留表结构，实际长期记忆已迁移至 Agno user_memories。
     2: [
         """
-        CREATE TABLE memories (
+        CREATE TABLE IF NOT EXISTS memories (
             id         TEXT PRIMARY KEY,
             category   TEXT NOT NULL DEFAULT 'fact',
             content    TEXT NOT NULL,
@@ -67,7 +68,7 @@ _MIGRATIONS: dict[int, list[str]] = {
     # 不伪造 user message；仅真正说出后由 messages 表记 assistant utterance
     3: [
         """
-        CREATE TABLE triggers (
+        CREATE TABLE IF NOT EXISTS triggers (
             id          TEXT PRIMARY KEY,
             session_id  TEXT NOT NULL,
             kind        TEXT NOT NULL,
@@ -97,8 +98,6 @@ def _extract_keywords(text: str) -> list[str]:
     - CJK 连续段取 2-gram（相邻两字组合）+ 单字（过滤停用词），
       单字提升召回率（记忆量级小，误召回代价低，漏召回代价高）。
     """
-    import re
-
     keywords: list[str] = []
     seen: set[str] = set()
     tokens = re.findall(r"[一-鿿]+|[a-zA-Z0-9]{2,}", text)
@@ -158,9 +157,13 @@ class SessionStore:
             path = self._resolve_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             conn = await aiosqlite.connect(path)
-            conn.row_factory = aiosqlite.Row
-            await conn.execute("PRAGMA foreign_keys = ON")
-            await self._migrate(conn)
+            try:
+                conn.row_factory = aiosqlite.Row
+                await conn.execute("PRAGMA foreign_keys = ON")
+                await self._migrate(conn)
+            except Exception:
+                await conn.close()
+                raise
             self._conn = conn
         return self._conn
 

@@ -319,6 +319,16 @@ class AgnoAgentService(AgentService):
             bucket = fallback_tool_ids.get(tool_name)
             return bucket.popleft() if bucket else f"tc-{uuid.uuid4().hex[:8]}"
 
+        def _peek_or_mint_fallback_id(tool_name: str, raw_id: str) -> str:
+            if raw_id:
+                return raw_id
+            bucket = fallback_tool_ids.get(tool_name)
+            if bucket:
+                return bucket[0]
+            minted = f"tc-{uuid.uuid4().hex[:8]}"
+            fallback_tool_ids.setdefault(tool_name, deque()).append(minted)
+            return minted
+
         try:
             current_stream: AsyncIterator[Any] = agent.arun(
                 agno_messages,
@@ -391,7 +401,9 @@ class AgnoAgentService(AgentService):
                                     tool_call_id=tc_id,
                                     name=tool_name,
                                     args=dict(getattr(tool_exec, "tool_args", None) or {}),
-                                    requires_confirmation=False,
+                                    requires_confirmation=bool(
+                                        getattr(tool_exec, "requires_confirmation", False)
+                                    ),
                                 ),
                             )
                             continue
@@ -437,6 +449,8 @@ class AgnoAgentService(AgentService):
 
                         if ev_type in (RunEvent.tool_call_error, "ToolCallError"):
                             tool_exec = getattr(ev, "tool", None)
+                            if tool_exec is None:
+                                continue
                             tool_name = str(getattr(tool_exec, "tool_name", "") or "")
                             tc_id = _resolve_tool_end_id(
                                 tool_name, str(getattr(tool_exec, "tool_call_id", "") or "")
@@ -555,10 +569,10 @@ class AgnoAgentService(AgentService):
                         continue
                     resolved_count += 1
                     tool_exec = req.tool_execution
-                    tc_id = str(
-                        getattr(tool_exec, "tool_call_id", "") or f"tc-{uuid.uuid4().hex[:8]}"
-                    )
                     tool_name = str(getattr(tool_exec, "tool_name", ""))
+                    tc_id = _peek_or_mint_fallback_id(
+                        tool_name, str(getattr(tool_exec, "tool_call_id", "") or "")
+                    )
                     tool_args = dict(getattr(tool_exec, "tool_args", None) or {})
 
                     # 预注册挂起表后再发 tool.call.start，防客户端极速回 confirm 竞态死锁
@@ -594,6 +608,9 @@ class AgnoAgentService(AgentService):
                         req.confirm()
                     else:
                         req.reject(note=_DENIED_TOOL_MESSAGE)
+                        # 已决绝不再进入 completed/error，若使用的是兜底 ID 需出队避免后续同名调用误复用
+                        if not str(getattr(tool_exec, "tool_call_id", "") or ""):
+                            _resolve_tool_end_id(tool_name, "")
                         emitted_ends.add(tc_id)
                         yield (
                             "tool.call.end",
@@ -715,6 +732,9 @@ class AgnoAgentService(AgentService):
 
         if not cue_emitted:
             self._last_reply[ctx.run_id] = full_text
+            if len(self._last_reply) > 64:
+                for stale_id in list(self._last_reply)[:-64]:
+                    self._last_reply.pop(stale_id, None)
 
         yield (
             "text.end",
@@ -734,9 +754,15 @@ class AgnoAgentService(AgentService):
         async def _run() -> None:
             await self._memory.extract_and_store(self._model, user_text)
 
+        def _done(t: asyncio.Task[None]) -> None:
+            self._background.discard(t)
+            exc = None if t.cancelled() else t.exception()
+            if exc is not None:
+                logger.error("后台记忆沉淀任务异常（已忽略）", exc_info=exc)
+
         task = asyncio.create_task(_run())
         self._background.add(task)
-        task.add_done_callback(self._background.discard)
+        task.add_done_callback(_done)
 
     # -- 情绪后置（2.5）------------------------------------------------------
 
@@ -792,7 +818,10 @@ class AgnoAgentService(AgentService):
         else:
             future = pending.future
         try:
-            return await future
+            return await asyncio.wait_for(future, timeout=300.0)
+        except TimeoutError:
+            logger.warning("等待工具确认超时，按拒绝处理：run_id=%s tool=%s", ctx.run_id, name)
+            return "deny", False
         finally:
             self._pending.pop(ctx.run_id, None)
 

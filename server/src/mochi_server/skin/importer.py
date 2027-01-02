@@ -128,9 +128,11 @@ def _assert_safe_paths(zf: zipfile.ZipFile, target_dir: Path) -> None:
     """zip-slip 与符号链接防护：任何越权路径、绝对路径或 symlink 成员即拒绝。"""
     base = target_dir.resolve()
     for info in zf.infolist():
+        norm = _normalize_zip_name(info.filename)
+        if _is_ignored_zip_entry(norm):
+            continue
         if _is_symlink_entry(info):
             raise HTTPException(status_code=422, detail=f"zip 包含非法符号链接：{info.filename}")
-        norm = _normalize_zip_name(info.filename)
         if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
             raise HTTPException(status_code=422, detail=f"zip 包含越权路径：{info.filename}")
         resolved = (base / norm).resolve()
@@ -159,9 +161,9 @@ def _extract_safe(zf: zipfile.ZipFile, skin_dir: Path, prefix: str) -> None:
             dest = (base / rel).resolve()
             if dest == base or not dest.is_relative_to(base):
                 raise HTTPException(status_code=422, detail=f"zip 包含越权路径：{info.filename}")
-            dest.parent.mkdir(parents=True, exist_ok=True)
             entry_written = 0
             try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info) as src, dest.open("wb") as out:
                     while True:
                         chunk = src.read(_COPY_CHUNK_SIZE)
@@ -186,7 +188,7 @@ def _extract_safe(zf: zipfile.ZipFile, skin_dir: Path, prefix: str) -> None:
                                 ),
                             )
                         out.write(chunk)
-            except (RuntimeError, zlib.error, zipfile.BadZipFile) as exc:
+            except (RuntimeError, zlib.error, zipfile.BadZipFile, OSError) as exc:
                 raise HTTPException(status_code=422, detail=f"zip 解压失败：{exc}") from exc
     except Exception:
         shutil.rmtree(skin_dir, ignore_errors=True)

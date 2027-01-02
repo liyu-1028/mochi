@@ -81,6 +81,14 @@ class ToolRegistry:
             )
         if not (inspect.isclass(spec.args_schema) and issubclass(spec.args_schema, BaseModel)):
             raise ToolRegistryError(f"工具 {spec.name} 的 args_schema 须为 pydantic BaseModel 子类")
+        try:
+            spec.args_schema.model_json_schema()
+        except Exception as exc:
+            raise ToolRegistryError(
+                f"工具 {spec.name} 的 args_schema 无法生成 JSON schema：{exc}"
+            ) from exc
+        if not isinstance(spec.danger, DangerLevel):
+            raise ToolRegistryError(f"工具 {spec.name} 的 danger 须为 DangerLevel 枚举成员")
         if not inspect.iscoroutinefunction(spec.executor):
             raise ToolRegistryError(f"工具 {spec.name} 的 executor 须为 async 函数")
         self._specs[spec.name] = spec
@@ -109,7 +117,7 @@ class ToolRegistry:
         functions: list[Function] = []
         for spec in self._specs.values():
             needs_confirm = (
-                spec.danger is DangerLevel.DANGEROUS
+                spec.danger == DangerLevel.DANGEROUS
                 and policy is not None
                 and not policy.is_allowed(spec.name)
             )
@@ -153,6 +161,10 @@ class ToolRegistry:
             )
             return ToolExecution(
                 ok=False, output=f"工具 {name} 参数不合法：{detail}", error_code="invalid_args"
+            )
+        except Exception as exc:
+            return ToolExecution(
+                ok=False, output=f"工具 {name} 参数不合法：{exc}", error_code="invalid_args"
             )
 
         try:

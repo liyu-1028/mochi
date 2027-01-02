@@ -209,6 +209,7 @@ class AgnoMemoryService:
         self._user_id = user_id
         self._auto_extract = auto_extract
         self._lock = threading.Lock()
+        self._write_lock = asyncio.Lock()
 
     @property
     def auto_extract(self) -> bool:
@@ -244,6 +245,11 @@ class AgnoMemoryService:
                 return fn()
 
         return await asyncio.to_thread(_locked)
+
+    async def _run_write(self, fn: Callable[[], _T]) -> _T:
+        """写操作与原生记忆提取共用事件循环级写锁，避免并发写争用与丢失更新。"""
+        async with self._write_lock:
+            return await self._run_db(fn)
 
     # -- CRUD（对齐 /memories REST 路由契约）---------------------------------
 
@@ -295,7 +301,7 @@ class AgnoMemoryService:
                 raise RuntimeError(f"Agno 记忆写入后未落库：{saved_id}")
             return _user_memory_to_dict(stored)
 
-        return await self._run_db(_insert)
+        return await self._run_write(_insert)
 
     async def update_memory(
         self,
@@ -332,11 +338,13 @@ class AgnoMemoryService:
             )
             stored = next(
                 (m for m in self._raw_memories_sync() if m.memory_id == memory_id),
-                replacement,
+                None,
             )
+            if stored is None:
+                raise RuntimeError(f"Agno 记忆更新后未落库：{memory_id}")
             return _user_memory_to_dict(stored)
 
-        return await self._run_db(_update)
+        return await self._run_write(_update)
 
     async def delete_memory(self, memory_id: str) -> bool:
         """删除单条记忆；不存在返回 False。"""
@@ -352,7 +360,7 @@ class AgnoMemoryService:
             mm.delete_user_memory(memory_id=memory_id, user_id=self._user_id)
             return True
 
-        return await self._run_db(_delete)
+        return await self._run_write(_delete)
 
     async def clear_all_memories(self) -> int:
         """清空当前用户的全部记忆并返回删除条数。"""
@@ -368,22 +376,30 @@ class AgnoMemoryService:
                     mm.delete_user_memory(memory_id=item.memory_id, user_id=self._user_id)
             return count
 
-        return await self._run_db(_clear)
+        return await self._run_write(_clear)
 
-    async def search_memories(self, query: str, limit: int = _RECALL_LIMIT) -> list[dict[str, Any]]:
-        """关键词检索（沿用 CJK 2-gram + 单字 + Latin 分词，按命中数与更新时间排序）。"""
+    @staticmethod
+    def _score_rows(
+        rows: list[dict[str, Any]], query: str, limit: int = _RECALL_LIMIT
+    ) -> list[dict[str, Any]]:
         keywords = _extract_keywords(query)
         if not keywords:
             return []
-        all_rows = await self.list_memories()
         scored: list[tuple[int, int, dict[str, Any]]] = []
-        for row in all_rows:
+        for row in rows:
             lowered = row["content"].lower()
             hits = sum(1 for kw in keywords if kw.lower() in lowered)
             if hits > 0:
                 scored.append((hits, row["updatedAt"], row))
         scored.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
         return [row for _, _, row in scored[:limit]]
+
+    async def search_memories(self, query: str, limit: int = _RECALL_LIMIT) -> list[dict[str, Any]]:
+        """关键词检索（沿用 CJK 2-gram + 单字 + Latin 分词，按命中数与更新时间排序）。"""
+        if not _extract_keywords(query):
+            return []
+        all_rows = await self.list_memories()
+        return self._score_rows(all_rows, query, limit=limit)
 
     # -- 召回（拼装进 system prompt）----------------------------------------
 
@@ -393,7 +409,7 @@ class AgnoMemoryService:
         """用户背景 + 相关记忆；每回合读库，编辑/删除即时生效。"""
         try:
             memories = await self.list_memories()
-            related = await self.search_memories(user_text, limit=_RECALL_LIMIT)
+            related = self._score_rows(memories, user_text, limit=_RECALL_LIMIT)
         except Exception:
             logger.exception("Agno 记忆召回失败，降级为无记忆上下文")
             return ""
@@ -462,31 +478,35 @@ class AgnoMemoryService:
             if not isinstance(model, Model):
                 return await self._reconcile_via_json(model, user_text)
 
-            before, before_meta = await self._snapshot_state()
             native_failed = False
-            try:
-                mm = _MochiMemoryManager(
-                    model=model,
-                    db=self._get_db(),
-                    add_memories=True,
-                    update_memories=True,
-                    delete_memories=True,
-                )
-                await mm.acreate_user_memories(message=user_text, user_id=self._user_id)
-            except Exception:
-                logger.warning(
-                    "Agno 原生 MemoryManager 提取异常，回落 JSON 增量对账", exc_info=True
-                )
-                native_failed = True
+            changed = 0
+            async with self._write_lock:
+                before, before_meta = await self._snapshot_state()
+                try:
+                    mm = _MochiMemoryManager(
+                        model=model,
+                        db=self._get_db(),
+                        add_memories=True,
+                        update_memories=True,
+                        delete_memories=True,
+                    )
+                    await mm.acreate_user_memories(message=user_text, user_id=self._user_id)
+                except Exception:
+                    logger.warning(
+                        "Agno 原生 MemoryManager 提取异常，回落 JSON 增量对账", exc_info=True
+                    )
+                    native_failed = True
+                else:
+                    after, _ = await self._snapshot_state()
+                    changed = self._count_diff(before, after)
+                    if changed > 0:
+                        await self._run_db(lambda: self._normalize_auto_topics_sync(before_meta))
+                        logger.info("Agno 记忆自动更新完成：变更 %d 条", changed)
 
+            # 注意：_reconcile_via_json 内部会调用 add/update/delete_memory（获取 _write_lock），
+            # 必须在释放 _write_lock 之后再调用以避免自死锁。
             if native_failed:
                 return await self._reconcile_via_json(model, user_text)
-
-            after, _ = await self._snapshot_state()
-            changed = self._count_diff(before, after)
-            if changed > 0:
-                await self._run_db(lambda: self._normalize_auto_topics_sync(before_meta))
-                logger.info("Agno 记忆自动更新完成：变更 %d 条", changed)
             return changed
         except Exception:
             logger.exception("Agno 记忆自动沉淀失败（不影响对话）")
@@ -508,7 +528,7 @@ class AgnoMemoryService:
         return sum(
             1
             for m in memories
-            if m.get("source") == "auto" and (m.get("updatedAt") or 0) >= today_start_ms
+            if m.get("source") == "auto" and (m.get("createdAt") or 0) >= today_start_ms
         )
 
     async def _snapshot_state(self) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
@@ -583,7 +603,9 @@ class AgnoMemoryService:
             target_id = str(op.get("id") or "").strip()
             content = str(op.get("content") or "").strip()
             raw_cat = op.get("category")
-            explicit_cat = raw_cat if raw_cat in _VALID_CATEGORIES else None
+            explicit_cat = (
+                raw_cat if isinstance(raw_cat, str) and raw_cat in _VALID_CATEGORIES else None
+            )
 
             if action == "delete" and target_id in existing_by_id:
                 if await self.delete_memory(target_id):
@@ -627,7 +649,7 @@ class AgnoMemoryService:
         try:
             parsed = json.loads(text[start : end + 1])
         except json.JSONDecodeError:
-            logger.warning("记忆对账 JSON 解析失败：%s", text[:200])
+            logger.warning("记忆对账 JSON 解析失败（原始长度 %d）", len(text))
             return []
         if not isinstance(parsed, list):
             return []

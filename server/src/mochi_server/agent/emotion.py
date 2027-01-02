@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from ..events import Emotion
@@ -26,26 +27,39 @@ _CLASSIFY_TIMEOUT_S = 2.0
 #: 送入分类的文本上限：长回复截断（情绪集中在开头与结尾，取头部即可）
 _MAX_INPUT_CHARS = 600
 
+_LABELS_ORDER = tuple(e.value for e in Emotion)
+_LABELS = frozenset(_LABELS_ORDER)
 _CLASSIFIER_SYSTEM = (
     "你是情绪分类器。判断下面这段 AI 助手回复的整体情绪倾向，"
-    "只输出以下英文单词之一，不要输出任何其他内容：\n"
-    "neutral、happy、sad、confused、surprised、embarrassed、angry"
+    "只输出以下英文单词之一，不要输出任何其他内容：\n" + "、".join(_LABELS_ORDER)
 )
-
-_LABELS = frozenset(e.value for e in Emotion)
+_LABEL_WORD_PATTERNS = tuple(
+    (Emotion(label), re.compile(rf"(?<![a-z]){re.escape(label)}(?![a-z])"))
+    for label in _LABELS_ORDER
+)
 
 
 def parse_emotion_label(raw: str) -> Emotion | None:
     """从分类输出解析情绪标签；容错：剥空白/围栏/杂文，未命中返回 None。"""
     text = raw.strip().strip("`*#").lower()
-    for token in text.replace(",", " ").split():
-        if token in _LABELS:
-            return Emotion(token)
-    # 子串兑底：模型可能带前后缀杂文（如「情绪：confused。」）
-    for label in _LABELS:
-        if label in text:
-            return Emotion(label)
-    return None
+    normalized = (
+        text.replace(",", " ")
+        .replace("，", " ")
+        .replace("、", " ")
+        .replace(":", " ")
+        .replace("：", " ")
+    )
+    for token in normalized.split():
+        cleaned = token.strip(".:;!?。：；！？\"'()（）")
+        if cleaned in _LABELS:
+            return Emotion(cleaned)
+    # 词边界兑底（按文本中最早出现的位置取胜，确定性遍历序，且避免 unhappy 误命中 happy）
+    best: tuple[int, Emotion] | None = None
+    for emotion, pattern in _LABEL_WORD_PATTERNS:
+        m = pattern.search(text)
+        if m is not None and (best is None or m.start() < best[0]):
+            best = (m.start(), emotion)
+    return best[1] if best is not None else None
 
 
 async def classify_reply_emotion(model: Any, reply_text: str) -> Emotion | None:

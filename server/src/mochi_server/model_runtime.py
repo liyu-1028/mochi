@@ -36,6 +36,8 @@ class ModelRuntime:
         base_url = connection.endpoints.get(profile.protocol) or preset.default_endpoints.get(
             profile.protocol
         )
+        if base_url is None and preset.id != "anthropic":
+            raise ValueError(f"厂商 {preset.display_name} 缺少 {profile.protocol} 端点地址")
         return ResolvedModelTarget(
             connection_id=profile.connection_id,
             preset_id=connection.preset_id,
@@ -64,7 +66,7 @@ class ModelRuntime:
         from .agent.model_factory import build_agno_model, ping_model
 
         key_store: KeyStore | _DraftKeyStore = self._key_store
-        if api_key:
+        if api_key is not None:
             key_store = _DraftKeyStore(api_key)
         try:
             model = build_agno_model(target.connection_id, target, key_store)

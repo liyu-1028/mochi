@@ -183,6 +183,24 @@ class AttentionConfig(BaseModel):
 
     # 勿扰/安静时段（本地时区，支持跨午夜如 22:00–08:00）；None = 不启用
     quiet_hours: tuple[str, str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_quiet_hours(self) -> AttentionConfig:
+        if self.quiet_hours is not None:
+            for item in self.quiet_hours:
+                hh, sep, mm = item.partition(":")
+                if (
+                    sep != ":"
+                    or len(hh) not in (1, 2)
+                    or len(mm) != 2
+                    or not hh.isdigit()
+                    or not mm.isdigit()
+                    or not (0 <= int(hh) <= 23)
+                    or not (0 <= int(mm) <= 59)
+                ):
+                    raise ValueError(f"quiet_hours 时间格式必须是 HH:MM：{item!r}")
+        return self
+
     silence_window_ms: int = 5 * 60 * 1000  # 用户刚发消息后的静默窗
     topic_cooldown_ms: int = 30 * 60 * 1000  # 同主题冷却
     snooze_ms: int = 10 * 60 * 1000  # 「稍后」
@@ -274,7 +292,7 @@ def _migrate_1_to_2(raw: dict[str, Any]) -> dict[str, Any]:
         if base_url:
             endpoints[protocol] = base_url
         connection: dict[str, Any] = {
-            "preset_id": _infer_preset_id(kind, base_url),
+            "preset_id": "ollama" if kind == "ollama" else _infer_preset_id(kind, base_url),
             "display_name": provider.get("display_name", provider_id),
             "endpoints": endpoints,
         }
@@ -412,7 +430,10 @@ def load_config(path: Path) -> AppConfig:
     """
     if not path.exists():
         config = default_config()
-        save_config(path, config)
+        try:
+            save_config(path, config)
+        except OSError as exc:
+            logger.warning("默认配置落盘失败（%s），本次仅内存生效：%s", exc, path)
         return config
 
     try:
@@ -433,9 +454,13 @@ def load_config(path: Path) -> AppConfig:
         return config
     except (OSError, tomllib.TOMLDecodeError, ValidationError, ConfigError) as exc:
         logger.warning("配置加载失败（%s），备份后使用默认配置：%s", exc, path)
-        _backup_corrupt(path)
+        backed_up = _backup_corrupt(path)
         config = default_config()
-        save_config(path, config)
+        if backed_up:
+            try:
+                save_config(path, config)
+            except OSError as write_exc:
+                logger.warning("默认配置写回失败（%s），本次仅内存生效：%s", write_exc, path)
         return config
 
 
@@ -452,14 +477,20 @@ def save_config(path: Path, config: AppConfig) -> None:
         os.replace(tmp, path)
 
 
-def _backup_corrupt(path: Path) -> None:
-    backup = path.with_name(f"{path.name}.bak-{int(time.time())}")
+def _backup_corrupt(path: Path) -> bool:
+    base_ts = time.time_ns() // 1_000_000
+    backup = path.with_name(f"{path.name}.bak-{base_ts}")
+    suffix = 1
+    while backup.exists():
+        backup = path.with_name(f"{path.name}.bak-{base_ts}-{suffix}")
+        suffix += 1
     try:
         path.rename(backup)
     except OSError as exc:
-        logger.warning("损坏配置备份失败：%s", exc)
-        return
+        logger.warning("损坏配置备份失败（保留原文件不覆盖）：%s", exc)
+        return False
     _prune_backups(path)
+    return True
 
 
 def _prune_backups(path: Path) -> None:

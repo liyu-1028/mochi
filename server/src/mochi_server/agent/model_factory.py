@@ -40,7 +40,7 @@ from .errors import AgentError
 logger = logging.getLogger(__name__)
 
 _REQUEST_TIMEOUT_SECONDS = 60.0
-_DEFAULT_ANTHROPIC_MAX_TOKENS = 1024
+_DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
 
 
 def _require_key(connection_id: str, target: ResolvedModelTarget, key_store: Any) -> str:
@@ -352,8 +352,12 @@ def _translate_sdk_error(exc: Exception, *, model: str, preset_id: str = "custom
     if isinstance(exc, _NOT_FOUND_ERRORS):  # 404
         return _model_not_found_error(model, openai_family=isinstance(exc, openai.NotFoundError))
     if isinstance(exc, _RATE_LIMIT_ERRORS):  # 429
-        # 智谱欠费走 429 + 业务码 1113，须甄别为余额问题
-        if provider_code == "1113" or _looks_like_arrears(vendor_text):
+        # 智谱欠费走 429 + 业务码 1113，OpenAI 系配额耗尽走 429 + insufficient_quota
+        if (
+            provider_code in {"1113", "insufficient_quota"}
+            or provider_type == "insufficient_quota"
+            or _looks_like_arrears(vendor_text)
+        ):
             return _quota_error()
         return _rate_limit_error()
     if isinstance(exc, _TIMEOUT_ERRORS):
@@ -366,7 +370,7 @@ def _translate_sdk_error(exc: Exception, *, model: str, preset_id: str = "custom
         if provider_code == "1211" or (
             preset_id != "anthropic" and _looks_like_model_not_found(vendor_text)
         ):
-            return _model_not_found_error(model, openai_family=False)
+            return _model_not_found_error(model, openai_family=preset_id != "anthropic")
         return _bad_request_error()
     if isinstance(exc, _STATUS_ERRORS):
         if exc.status_code == 402:

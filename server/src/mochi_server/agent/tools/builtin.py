@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import codecs
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -39,7 +41,7 @@ class CurrentTimeArgs(BaseModel):
     )
 
 
-class _ReadTextFileArgs(BaseModel):
+class ReadTextFileArgs(BaseModel):
     path: str = Field(description="要读取的文件路径（绝对路径或 ~ 开头）")
 
 
@@ -55,6 +57,15 @@ async def _current_time(args: dict[str, Any]) -> str:
     )
 
 
+def _read_file_prefix(path: Path, max_bytes: int) -> tuple[int, bytes, bool]:
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        raw = f.read(max_bytes + 1)
+    truncated = len(raw) > max_bytes
+    data = raw[:max_bytes] if truncated else raw
+    return max(size, len(raw)), data, truncated
+
+
 async def _read_text_file(args: dict[str, Any]) -> str:
     path = Path(args["path"]).expanduser()
     if not path.exists():
@@ -62,20 +73,19 @@ async def _read_text_file(args: dict[str, Any]) -> str:
     if not path.is_file():
         raise ValueError(f"不是普通文件（可能是目录或链接）：{path}")
 
-    size = path.stat().st_size
-    with path.open("rb") as f:
-        data = f.read(_MAX_FILE_BYTES)
+    size, data, truncated = await asyncio.to_thread(_read_file_prefix, path, _MAX_FILE_BYTES)
 
     if b"\x00" in data[:8192]:
         raise ValueError(f"疑似二进制文件，仅支持 UTF-8 文本：{path}")
     try:
-        text = data.decode("utf-8")
+        # 截断边界可能落在中文/Emoji 等多字节 UTF-8 序列中间：仅在 truncated 时使用 final=False 容忍尾残片
+        text = codecs.getincrementaldecoder("utf-8")().decode(data, final=not truncated)
     except UnicodeDecodeError as exc:
         raise ValueError(f"非 UTF-8 文本或二进制文件，无法读取：{path}") from exc
 
     note = ""
-    if size > _MAX_FILE_BYTES:
-        note = f"\n\n（文件共 {size} 字节，超出上限，仅返回前 {_MAX_FILE_BYTES} 字节）"
+    if truncated:
+        note = f"\n\n（文件共 {size} 字节，超出上限，仅返回前 {len(data)} 字节）"
     return text + note
 
 
@@ -97,7 +107,7 @@ BUILTIN_TOOLS: list[ToolSpec] = [
             "读取本机一个 UTF-8 文本文件的内容（上限 256KB，超出截断；"
             "二进制文件会被拒绝）。读取用户文件涉及隐私，需用户确认。"
         ),
-        args_schema=_ReadTextFileArgs,
+        args_schema=ReadTextFileArgs,
         executor=_read_text_file,
         danger=DangerLevel.DANGEROUS,
     ),
