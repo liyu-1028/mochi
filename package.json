@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Mochi —— 会成长的桌面智能伙伴（Tauri 桌面壳 + LangGraph sidecar）",
+  "description": "Mochi —— 会成长的桌面智能伙伴（Tauri 桌面壳 + Agno sidecar）",
   "engines": {
     "node": ">=20"
   },

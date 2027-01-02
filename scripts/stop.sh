@@ -3,7 +3,6 @@
 #
 # 用法：
 #   ./scripts/stop.sh        # 停止 Tauri 桌面端 + sidecar + vite（已运行则跳过）
-#   ./scripts/stop.sh --all  # 连同 Ollama 一起停止
 #
 # 注意：echo 中变量后紧跟全角字符时必须用 ${VAR} 花括号形式（bash 多字节解析坑）。
 set -uo pipefail
@@ -37,17 +36,3 @@ pkill -f "mochi/node_modules/.pnpm/.*vite" 2>/dev/null
 # 3. 端口兜底（处理通过端口持有但未匹配 pkill 模式的情况）
 stop_port "$WEB_PORT" "前端"
 stop_port "$SIDECAR_PORT" "sidecar"
-
-if [ "${1:-}" = "--all" ]; then
-  pkill -f "Ollama.app" 2>/dev/null
-  pkill -f "ollama serve" 2>/dev/null
-  pkill -x ollama 2>/dev/null
-  sleep 1
-  if curl -s -o /dev/null --max-time 2 http://127.0.0.1:11434/api/version; then
-    echo "✗ Ollama 仍在运行（如由 Ollama.app 托管，请从菜单栏退出）"
-  else
-    echo "✓ Ollama 已停止"
-  fi
-else
-  echo "· 保留 Ollama（如需停止：./scripts/stop.sh --all）"
-fi
