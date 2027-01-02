@@ -3,11 +3,8 @@
 职责：
 - **去重与冲突更新**：通过 Agno ``MemoryManager``（SQLite 持久化）对比已有记忆执行
   新增 / 同类冲突覆盖更新 / 过期删除，避免同一类事实在库中并存多条矛盾记录；
-- **大小模型双保险**：
-  - 正常云端/强工具调用模型：优先走 Agno 原生 ``MemoryManager.acreate_user_memories``；
-  - 极小本地模型（如 Ollama 1.5B/3B）或原生工具调用异常时，自动回落为
-    「带已有记忆 ID 的紧凑 JSON 增量对账（ADD/UPDATE/DELETE）」，再通过 Agno
-    ``MemoryManager`` 原生 CRUD 落库；
+- **异常兜底**：默认走 Agno 原生 ``MemoryManager.acreate_user_memories``；仅当第三方兼容
+  端点拒绝工具 schema 抛出异常时，自动回落为紧凑 JSON 增量对账再经原生 CRUD 落库；
 - **非阻塞事件循环**：同步 SQLAlchemy/SQLite 读写统一经 ``asyncio.to_thread`` 卸载到
   工作线程执行，不阻塞 FastAPI 与 WebSocket 主事件循环；
 - **前端 `/memories` 零改动兼容**：将 Agno ``UserMemory`` 双向映射为既有 JSON 形态
@@ -19,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import threading
 import time
 import uuid
@@ -31,6 +27,7 @@ from agno.db.schemas import UserMemory
 from agno.db.sqlite import SqliteDb
 from agno.memory import MemoryManager as AgnoMemoryManager
 from agno.models.base import Model
+from agno.models.message import Message
 
 from ..agno_store import LazyAgnoDb
 from ..store.database import _extract_keywords
@@ -50,10 +47,6 @@ _SOURCE_PREFIX = "source:"
 _VALID_CATEGORIES = frozenset({"fact", "preference"})
 _VALID_SOURCES = frozenset({"auto", "manual"})
 
-# 极小本地模型尺寸识别（如 qwen2.5:1.5b / llama3.2:3b / qwen2.5:0.5b）
-_TINY_MODEL_SIZE_RE = re.compile(r"(?:^|[:\-_])(\d+(?:\.\d+)?)\s*b(?:$|[^a-z0-9])", re.IGNORECASE)
-_TINY_MODEL_THRESHOLD_B = 4.0
-
 _T = TypeVar("_T")
 
 _AGNO_MEMORY_SYSTEM = (
@@ -63,10 +56,11 @@ _AGNO_MEMORY_SYSTEM = (
     "用户只是询问已有记忆时不要修改任何记忆。\n"
     "2. 新增全新且未记录的用户信息 → 调用 `add_memory(memory=..., topics=...)`，"
     "topics 中请包含 `category:fact` 或 `category:preference`。\n"
-    "3. **同类冲突或更新必须覆盖**：若新信息与某条已有记忆属于同一类别（如居住城市、职业、"
-    "称呼、饮食/习惯偏好等）且内容发生变化或更完整，必须调用 "
+    "3. **同类冲突、纠正或更新必须覆盖**：若新信息纠正、更新或补充了 <existing_memories> 中的某条已有记忆"
+    "（如身份、职业、居住城市、称呼、饮食/习惯偏好等），必须调用 "
     "`update_memory(memory_id=已有ID, memory=更新后的完整中文句子, topics=...)` "
-    "直接用最新事实完整覆盖旧条目；绝不要保留两条互相冲突的记录，也不要把过时旧事实拼接进去。\n"
+    "用最新事实完整覆盖该旧条目（保留该条目中未被纠正的部分，例如姓名）；"
+    "绝不要在保留错误/过时旧条目的同时再 add_memory 另建一条冲突记录，也不要把旧事实拼接进去。\n"
     "4. 若用户明确否认或要求忘掉某条已有记忆 → 调用 `delete_memory(memory_id=已有ID)`。\n"
     "5. 若新信息已被已有记忆覆盖或无需记录 → 不调用任何工具。\n"
     "每条记忆请用一句简短清晰的中文第三人称或「用户…」描述。"
@@ -158,20 +152,6 @@ def _build_topics(
     return [f"{_CATEGORY_PREFIX}{cat}", f"{_SOURCE_PREFIX}{src}", *preserved]
 
 
-def _is_tiny_local_model(model: Any, preset_id: str | None) -> bool:
-    """判断是否为工具调用较弱的极小本地模型（如 Ollama <=4B）。"""
-    if preset_id != "ollama":
-        return False
-    model_id = str(getattr(model, "id", "") or "")
-    match = _TINY_MODEL_SIZE_RE.search(model_id)
-    if not match:
-        return False
-    try:
-        return float(match.group(1)) <= _TINY_MODEL_THRESHOLD_B
-    except ValueError:
-        return False
-
-
 def _user_memory_to_dict(item: UserMemory) -> dict[str, Any]:
     category, source = _extract_meta(item.topics)
     created_ms = _to_epoch_ms(item.created_at)
@@ -184,6 +164,35 @@ def _user_memory_to_dict(item: UserMemory) -> dict[str, Any]:
         "createdAt": created_ms,
         "updatedAt": updated_ms,
     }
+
+
+class _MochiMemoryManager(AgnoMemoryManager):
+    """继承 Agno 原生 MemoryManager，保留工具编排与落库，同时确保 <existing_memories> 必被注入。
+
+    Agno 基类的 get_system_message() 在传入自定义 system_message 时会直接早返回，
+    跳过底部的 <existing_memories> 拼接，导致模型看不到已有记忆及 memory_id 而无法调用
+    update_memory / delete_memory。此处覆写 get_system_message() 同时保留两者。
+    """
+
+    def get_system_message(
+        self,
+        existing_memories: list[dict[str, Any]] | None = None,
+        enable_delete_memory: bool = True,
+        enable_clear_memory: bool = True,
+        enable_update_memory: bool = True,
+        enable_add_memory: bool = True,
+    ) -> Message:
+        lines = [_AGNO_MEMORY_SYSTEM]
+        if existing_memories:
+            lines.append("\n<existing_memories>")
+            for item in existing_memories:
+                lines.append(f"ID: {item['memory_id']}")
+                lines.append(f"Memory: {item['memory']}")
+                lines.append("")
+            lines.append("</existing_memories>")
+        else:
+            lines.append("\n<existing_memories>\n（当前为空）\n</existing_memories>")
+        return Message(role="system", content="\n".join(lines))
 
 
 class AgnoMemoryService:
@@ -435,8 +444,6 @@ class AgnoMemoryService:
         self,
         model: Model,
         user_text: str,
-        *,
-        preset_id: str | None = None,
     ) -> int:
         """异步提取并去重/冲突更新记忆，返回本次发生变更的条数。失败静默降级。
 
@@ -451,19 +458,19 @@ class AgnoMemoryService:
                 logger.info("今日自动沉淀已达上限 %d 条，跳过（手动添加不受限）", _DAILY_AUTO_LIMIT)
                 return 0
 
-            if _is_tiny_local_model(model, preset_id):
+            # 测试桩等非 Agno Model 对象直接走 JSON 对账；真实云端 Model 走 Agno 原生工具链
+            if not isinstance(model, Model):
                 return await self._reconcile_via_json(model, user_text)
 
-            before = await self._snapshot_map()
+            before, before_meta = await self._snapshot_state()
             native_failed = False
             try:
-                mm = AgnoMemoryManager(
+                mm = _MochiMemoryManager(
                     model=model,
                     db=self._get_db(),
                     add_memories=True,
                     update_memories=True,
                     delete_memories=True,
-                    system_message=_AGNO_MEMORY_SYSTEM,
                 )
                 await mm.acreate_user_memories(message=user_text, user_id=self._user_id)
             except Exception:
@@ -475,10 +482,10 @@ class AgnoMemoryService:
             if native_failed:
                 return await self._reconcile_via_json(model, user_text)
 
-            after = await self._snapshot_map()
+            after, _ = await self._snapshot_state()
             changed = self._count_diff(before, after)
             if changed > 0:
-                await self._run_db(lambda: self._normalize_auto_topics_sync(before))
+                await self._run_db(lambda: self._normalize_auto_topics_sync(before_meta))
                 logger.info("Agno 记忆自动更新完成：变更 %d 条", changed)
             return changed
         except Exception:
@@ -504,17 +511,24 @@ class AgnoMemoryService:
             if m.get("source") == "auto" and (m.get("updatedAt") or 0) >= today_start_ms
         )
 
-    async def _snapshot_map(self) -> dict[str, str]:
-        return await self._run_db(
-            lambda: {m.memory_id or "": m.memory for m in self._raw_memories_sync()}
-        )
+    async def _snapshot_state(self) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+        def _read() -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+            contents: dict[str, str] = {}
+            metas: dict[str, tuple[str, str]] = {}
+            for m in self._raw_memories_sync():
+                mid = m.memory_id or ""
+                contents[mid] = m.memory
+                metas[mid] = _extract_meta(m.topics)
+            return contents, metas
+
+        return await self._run_db(_read)
 
     @staticmethod
     def _count_diff(before: dict[str, str], after: dict[str, str]) -> int:
         keys = set(before) | set(after)
         return sum(1 for k in keys if before.get(k) != after.get(k))
 
-    def _normalize_auto_topics_sync(self, before_ids: dict[str, str]) -> None:
+    def _normalize_auto_topics_sync(self, before_meta: dict[str, tuple[str, str]]) -> None:
         """确保 Agno 自动写入/更新的记忆带有规范 category:/source: topics 标记（须在锁内调用）。"""
         mm = self._crud_manager()
         for item in self._raw_memories_sync():
@@ -526,8 +540,13 @@ class AgnoMemoryService:
             has_src = any(isinstance(t, str) and t.startswith(_SOURCE_PREFIX) for t in topics)
             if has_cat and has_src:
                 continue
-            cat, src = _extract_meta(topics)
-            if mid not in before_ids:
+            parsed_cat, parsed_src = _extract_meta(topics)
+            if mid in before_meta:
+                old_cat, old_src = before_meta[mid]
+                cat = parsed_cat if has_cat else old_cat
+                src = parsed_src if has_src else old_src
+            else:
+                cat = parsed_cat
                 src = "auto"
             updated = UserMemory(
                 memory_id=mid,

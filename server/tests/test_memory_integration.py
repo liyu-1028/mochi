@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import uuid
 from pathlib import Path
 
@@ -49,8 +48,8 @@ def _recording_agent(
     reply: str = "好的，我知道了！",
     *,
     extract_json: str = "[]",
-    preset_id: str = "ollama",
-    model_id: str = "qwen2.5:1.5b",
+    preset_id: str = "deepseek",
+    model_id: str = "deepseek-flash",
 ) -> tuple[AgnoAgentService, ScriptedAgnoModel]:
     model = ScriptedAgnoModel(
         id=model_id,
@@ -233,21 +232,39 @@ async def test_recall_limits_and_small_context_window_budget(
 
 @pytest.mark.asyncio
 async def test_auto_extract_fires_after_round_and_updates_conflicts(
-    store: SessionStore, tmp_path: Path
+    store: SessionStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    from agno.db.schemas import UserMemory
+
     agno_db = LazyAgnoDb(db_path=tmp_path / "auto.db")
     try:
         mem = AgnoMemoryService(agno_db, auto_extract=True)
-        # Round 1: 新增记忆
-        agent1, _ = _recording_agent(
-            store,
-            mem,
-            reply="好呀，记住啦！",
-            extract_json=json.dumps(
-                [{"action": "add", "category": "fact", "content": "用户养了一只柴犬"}],
-                ensure_ascii=False,
-            ),
+        dog_id_box: dict[str, str] = {}
+
+        async def _fake_acreate(self, *, message=None, user_id=None, **kwargs):
+            if "柴犬" in str(message):
+                saved = self.add_user_memory(
+                    memory=UserMemory(memory="用户养了一只柴犬", topics=["category:fact"]),
+                    user_id=user_id,
+                )
+                dog_id_box["id"] = str(saved)
+            elif "布偶猫" in str(message):
+                self.replace_user_memory(
+                    memory_id=dog_id_box["id"],
+                    memory=UserMemory(
+                        memory="用户养了一只柴犬和一只布偶猫", topics=["category:fact"]
+                    ),
+                    user_id=user_id,
+                )
+            return "ok"
+
+        monkeypatch.setattr(
+            "mochi_server.memory.agno_memory.AgnoMemoryManager.acreate_user_memories",
+            _fake_acreate,
         )
+
+        # Round 1: 新增记忆（走 Agno 原生 MemoryManager）
+        agent1, _ = _recording_agent(store, mem, reply="好呀，记住啦！")
         await _collect_events(agent1, _ctx(text="我家养了一只柴犬哦"))
         await _settle(agent1)
 
@@ -257,22 +274,7 @@ async def test_auto_extract_fires_after_round_and_updates_conflicts(
         assert items1[0]["content"] == "用户养了一只柴犬"
 
         # Round 2: 同类变更 → 自动覆盖，不产生第二条冲突记忆
-        agent2, _ = _recording_agent(
-            store,
-            mem,
-            reply="柴犬和布偶猫都很可爱！",
-            extract_json=json.dumps(
-                [
-                    {
-                        "action": "update",
-                        "id": dog_id,
-                        "category": "fact",
-                        "content": "用户养了一只柴犬和一只布偶猫",
-                    }
-                ],
-                ensure_ascii=False,
-            ),
-        )
+        agent2, _ = _recording_agent(store, mem, reply="柴犬和布偶猫都很可爱！")
         await _collect_events(agent2, _ctx(text="最近又领养了一只布偶猫"))
         await _settle(agent2)
 

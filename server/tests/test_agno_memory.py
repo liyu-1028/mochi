@@ -11,13 +11,13 @@ import pytest
 from agno.db.schemas import UserMemory
 
 from mochi_server.agno_store import LazyAgnoDb
-from mochi_server.memory.agno_memory import AgnoMemoryService, _is_tiny_local_model
+from mochi_server.memory.agno_memory import AgnoMemoryService
 
 
 class _ScriptedJsonModel:
-    """模拟本地小模型（如 ollama/qwen2.5:1.5b）单发返回 JSON 增量指令。"""
+    """模拟不支持工具调用而走 JSON 增量对账兜底的模型响应。"""
 
-    def __init__(self, responses: list[str], *, model_id: str = "qwen2.5:1.5b") -> None:
+    def __init__(self, responses: list[str], *, model_id: str = "compat-json") -> None:
         self.id = model_id
         self._responses = list(responses)
         self.calls: list[Any] = []
@@ -96,12 +96,9 @@ async def test_tiny_model_conflict_update_replaces_without_duplicates(agno_db: L
         ],
         ensure_ascii=False,
     )
-    model = _ScriptedJsonModel([turn1], model_id="qwen2.5:1.5b")
-    assert _is_tiny_local_model(model, "ollama") is True
+    model = _ScriptedJsonModel([turn1])
 
-    changed1 = await svc.extract_and_store(
-        model, "我在北京做前端开发，平时喜欢喝冰美式", preset_id="ollama"
-    )
+    changed1 = await svc.extract_and_store(model, "我在北京做前端开发，平时喜欢喝冰美式")
     assert changed1 == 2
     after1 = await svc.list_memories()
     assert len(after1) == 2
@@ -126,10 +123,8 @@ async def test_tiny_model_conflict_update_replaces_without_duplicates(agno_db: L
         ],
         ensure_ascii=False,
     )
-    model2 = _ScriptedJsonModel([turn2], model_id="qwen2.5:1.5b")
-    changed2 = await svc.extract_and_store(
-        model2, "我搬去上海转做 AI 了，现在改喝热拿铁", preset_id="ollama"
-    )
+    model2 = _ScriptedJsonModel([turn2])
+    changed2 = await svc.extract_and_store(model2, "我搬去上海转做 AI 了，现在改喝热拿铁")
     assert changed2 == 2
     after2 = await svc.list_memories()
     assert len(after2) == 2  # 总条数仍是 2，没有冲突重复！
@@ -138,8 +133,8 @@ async def test_tiny_model_conflict_update_replaces_without_duplicates(agno_db: L
 
     # 第三轮：明确失效 → DELETE
     turn3 = json.dumps([{"action": "delete", "id": coffee_id}], ensure_ascii=False)
-    model3 = _ScriptedJsonModel([turn3], model_id="qwen2.5:1.5b")
-    changed3 = await svc.extract_and_store(model3, "别记我喝咖啡的事了", preset_id="ollama")
+    model3 = _ScriptedJsonModel([turn3])
+    changed3 = await svc.extract_and_store(model3, "别记我喝咖啡的事了")
     assert changed3 == 1
     after3 = await svc.list_memories()
     assert len(after3) == 1
@@ -175,7 +170,7 @@ async def test_native_agno_memory_manager_path_and_topic_normalization(
         _fake_acreate,
     )
 
-    changed = await svc.extract_and_store(cloud_model, "我搬去深圳了", preset_id="bailian")
+    changed = await svc.extract_and_store(cloud_model, "我搬去深圳了")
     assert called["native"] == 1
     assert changed == 1
     items = await svc.list_memories()
@@ -184,6 +179,59 @@ async def test_native_agno_memory_manager_path_and_topic_normalization(
     assert items[0]["content"] == "用户搬到了深圳"
     assert items[0]["category"] == "fact"
     assert items[0]["source"] == "auto"
+
+
+def test_mochi_memory_manager_always_injects_existing_memories_and_ids() -> None:
+    """回归：自定义中文规则时绝不能丢弃 <existing_memories> 列表及 memory_id，否则模型无法 update。"""
+    from mochi_server.memory.agno_memory import _MochiMemoryManager
+
+    mm = _MochiMemoryManager()
+    sys_msg = mm.get_system_message(
+        existing_memories=[
+            {"memory_id": "mem-abc123", "memory": "用户叫李渔，是一个AI。"},
+        ]
+    )
+    content = str(sys_msg.content)
+    assert "<existing_memories>" in content
+    assert "ID: mem-abc123" in content
+    assert "Memory: 用户叫李渔，是一个AI。" in content
+    assert "update_memory" in content
+
+
+@pytest.mark.asyncio
+async def test_native_update_preserves_existing_preference_and_manual_source(
+    agno_db: LazyAgnoDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归：原生 update_memory 未回传完整 topics 时，保留原有 preference 分类与 manual 来源。"""
+    from agno.models.openai.like import OpenAILike
+
+    svc = AgnoMemoryService(agno_db)
+    existing = await svc.add_memory("m-coffee", "preference", "用户喜欢喝冰美式", source="manual")
+    cloud_model = OpenAILike(
+        id="deepseek-flash", api_key="sk-test", base_url="https://api.example/v1"
+    )
+
+    async def _fake_acreate(self, *, message=None, user_id=None, **kwargs):
+        self.replace_user_memory(
+            memory_id=existing["id"],
+            memory=UserMemory(memory="用户现在喜欢喝热拿铁", topics=None),
+            user_id=user_id,
+        )
+        return "updated"
+
+    monkeypatch.setattr(
+        "mochi_server.memory.agno_memory.AgnoMemoryManager.acreate_user_memories",
+        _fake_acreate,
+    )
+
+    changed = await svc.extract_and_store(cloud_model, "我改喝热拿铁了")
+    assert changed == 1
+    items = await svc.list_memories()
+    assert len(items) == 1
+    assert items[0]["id"] == "m-coffee"
+    assert items[0]["content"] == "用户现在喜欢喝热拿铁"
+    assert items[0]["category"] == "preference"
+    assert items[0]["source"] == "manual"
 
 
 @pytest.mark.asyncio
@@ -200,11 +248,15 @@ async def test_native_failure_falls_back_to_json_reconcile(
         "mochi_server.memory.agno_memory.AgnoMemoryManager.acreate_user_memories",
         _boom,
     )
-    model = _ScriptedJsonModel(
-        [json.dumps([{"action": "add", "category": "fact", "content": "用户养了一只橘猫"}])],
-        model_id="deepseek-chat",
+    from fakes import ScriptedAgnoModel
+
+    model = ScriptedAgnoModel(
+        id="deepseek-flash",
+        aresponse_replies=[
+            json.dumps([{"action": "add", "category": "fact", "content": "用户养了一只橘猫"}])
+        ],
     )
-    changed = await svc.extract_and_store(model, "我家养了一只橘猫", preset_id="deepseek")
+    changed = await svc.extract_and_store(model, "我家养了一只橘猫")
     assert changed == 1
     items = await svc.list_memories()
     assert len(items) == 1 and items[0]["content"] == "用户养了一只橘猫"
@@ -216,14 +268,14 @@ async def test_daily_auto_limit_and_auto_extract_switch(agno_db: LazyAgnoDb) -> 
     model = _ScriptedJsonModel(
         [json.dumps([{"action": "add", "category": "fact", "content": "不该写入"}])]
     )
-    assert await svc.extract_and_store(model, "记住这个", preset_id="ollama") == 0
+    assert await svc.extract_and_store(model, "记住这个") == 0
     assert await svc.list_memories() == []
 
     # 打开后超过 20 条每日自动上限不再自动写入，但手动添加不受限
     svc.set_auto_extract(True)
     for i in range(20):
         await svc.add_memory(f"m-{i}", "fact", f"自动记忆 {i}", source="auto")
-    assert await svc.extract_and_store(model, "第 21 条事实", preset_id="ollama") == 0
+    assert await svc.extract_and_store(model, "第 21 条事实") == 0
     assert len(await svc.list_memories()) == 20
     await svc.add_memory(None, "fact", "手动记忆不受限", source="manual")
     assert len(await svc.list_memories()) == 21
@@ -246,7 +298,7 @@ async def test_tiny_model_update_omitting_category_preserves_existing_preference
     model1 = _ScriptedJsonModel(
         [json.dumps([{"action": "update", "id": pref["id"], "content": "用户喜欢喝燕麦拿铁"}])]
     )
-    assert await svc.extract_and_store(model1, "我现在改喝燕麦拿铁了", preset_id="ollama") == 1
+    assert await svc.extract_and_store(model1, "我现在改喝燕麦拿铁了") == 1
     after1 = await svc.list_memories()
     assert len(after1) == 1
     assert after1[0]["content"] == "用户喜欢喝燕麦拿铁"
@@ -267,7 +319,7 @@ async def test_tiny_model_update_omitting_category_preserves_existing_preference
             )
         ]
     )
-    assert await svc.extract_and_store(model2, "其实最爱手冲", preset_id="ollama") == 1
+    assert await svc.extract_and_store(model2, "其实最爱手冲") == 1
     after2 = await svc.list_memories()
     assert after2[0]["content"] == "用户最喜欢喝手冲咖啡"
     assert after2[0]["category"] == "preference"
